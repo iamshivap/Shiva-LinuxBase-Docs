@@ -1,0 +1,843 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Unix/Linux find(1): Internals, Precedence, and 100+ Production Examples</title>
+  <style>
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, Cantarell, sans-serif;
+      line-height: 1.65;
+      color: #1f2937;
+      max-width: 980px;
+      margin: 2rem auto;
+      padding: 0 1.25rem;
+    }
+    h1, h2, h3 {
+      color: #111827;
+      line-height: 1.3;
+      margin-top: 2rem;
+    }
+    h1 { margin-top: 0; font-size: 2.15rem; }
+    h2 { font-size: 1.5rem; border-bottom: 1px solid #e5e7eb; padding-bottom: 0.35rem; }
+    h3 { font-size: 1.15rem; }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      background-color: #f3f4f6;
+      padding: 0.15rem 0.35rem;
+      border-radius: 4px;
+      font-size: 0.9em;
+    }
+    pre {
+      background-color: #0f172a;
+      color: #e2e8f0;
+      padding: 0.9rem 1rem;
+      border-radius: 6px;
+      overflow-x: auto;
+      line-height: 1.45;
+      margin: 0.5rem 0;
+    }
+    pre code {
+      background-color: transparent;
+      color: inherit;
+      padding: 0;
+      font-size: 0.87em;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 1.25rem 0 2rem 0;
+      font-size: 0.92rem;
+    }
+    th, td {
+      border: 1px solid #d1d5db;
+      padding: 0.6rem 0.75rem;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background-color: #f9fafb;
+      font-weight: 600;
+    }
+    td.num, th.num {
+      width: 3.5rem;
+      text-align: right;
+      font-variant-numeric: tabular-nums;
+    }
+    td.cmd-col {
+      width: 44%;
+    }
+    .byline {
+      font-size: 0.95rem;
+      color: #4b5563;
+      margin-bottom: 1.5rem;
+      padding-bottom: 0.75rem;
+      border-bottom: 1px solid #e5e7eb;
+    }
+    .byline a, .author-box a {
+      color: #1d4ed8;
+      text-decoration: none;
+    }
+    .byline a:hover, .author-box a:hover {
+      text-decoration: underline;
+    }
+    .callout-warn {
+      border-left: 4px solid #d97706;
+      background-color: #fffbeb;
+      padding: 0.75rem 1rem;
+      margin: 1.25rem 0;
+      border-radius: 0 4px 4px 0;
+    }
+    .author-box {
+      background-color: #f9fafb;
+      border: 1px solid #e5e7eb;
+      border-radius: 6px;
+      padding: 1rem 1.25rem;
+      margin-top: 2rem;
+    }
+  </style>
+</head>
+<body>
+
+  <article>
+    <header>
+      <h1>Unix/Linux <code>find(1)</code>: Traversal Internals, Precedence, and 100+ Production Examples</h1>
+      <div class="byline">
+        Written by <strong>Shiva Prabhu Shivanoori</strong> &middot;
+        <a href="https://www.linkedin.com/in/shivaprabhus/" rel="noopener noreferrer">LinkedIn</a> &middot;
+        <a href="https://github.com/iamshivap" rel="noopener noreferrer">GitHub</a>
+      </div>
+      <p>
+        An ungrouped <code>find /var -type f -name "*.log" -o -name "*.tmp" -delete</code> deletes unintended files because <code>-o</code> has lower precedence than implicit AND. A script that omits <code>-xdev</code> or <code>-prune</code> walks network mounts, snapshot trees, or massive dependency caches and stalls production I/O. On Unix and Linux systems, <code>find(1)</code> bugs come from evaluation order, unpruned directory walks, and unsafe argument passing.
+      </p>
+    </header>
+
+    <section aria-labelledby="what-you-will-learn">
+      <h2 id="what-you-will-learn">What You'll Learn</h2>
+      <ul>
+        <li>How <code>find(1)</code> evaluates boolean expressions, short-circuits predicates, and calls <code>lstat(2)</code> versus <code>stat(2)</code>.</li>
+        <li>Why <code>-prune</code>, <code>-xdev</code>, and predicate ordering cut metadata syscalls and prevent cross-filesystem mistakes.</li>
+        <li>How to pass filenames safely with <code>-print0</code>, <code>xargs -0</code>, <code>-exec ... +</code>, and <code>-exec ... \;</code>.</li>
+        <li>How to apply 105 concrete <code>find(1)</code> commands across names, paths, types, timestamps, sizes, permissions, ownership, and actions.</li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="internals-and-precedence">
+      <h2 id="internals-and-precedence">Why Evaluation Order and Syscalls Govern <code>find(1)</code></h2>
+      <p>
+        <code>find(1)</code> reads directory entries and tests pathnames against a boolean expression tree from left to right. Tests like <code>-name</code> or <code>-path</code> operate on strings, while tests like <code>-type</code>, <code>-size</code>, <code>-mtime</code>, <code>-perm</code>, and <code>-user</code> depend on inode metadata retrieved via <code>lstat(2)</code> (or <code>stat(2)</code> when dereferencing symlinks).
+      </p>
+      <p>
+        Adjacent expressions have an implicit AND between them, and AND binds tighter than <code>-o</code>. When a predicate returns false in an AND chain, evaluation short-circuits and skips remaining tests and actions in that branch.
+      </p>
+
+      <pre><code class="language-text">find [path...] [options] [expression]
+  ├── Traversal options (-H, -L, -P, -O) affect walk behavior &amp; optimizer
+  ├── Tests (-name, -iname, -path, -regex, -type, -mtime, -size, -perm, -user, -empty)
+  ├── Actions (-print, -print0, -ls, -printf, -delete, -exec, -ok, -prune)
+  └── Operators (! / -not, implicit AND, -a / -and, -o / -or, \( ... \))</code></pre>
+
+      <div class="callout-warn">
+        <strong>Common Mistake — Unparenthesized <code>-o</code>:</strong> <code>find /srv -type f -name "*.bak" -o -name "*.old"</code> parses as <code>(-type f -a -name "*.bak") -o (-name "*.old")</code>. Any entry matching <code>*.old</code>—including directories—matches the right branch. Always wrap OR branches in escaped parentheses: <code>\( -name "*.bak" -o -name "*.old" \)</code>.
+      </div>
+
+      <h3>Trade-Offs and Portability Notes</h3>
+      <p>
+        GNU <code>findutils</code> provides extensions such as <code>-printf</code>, <code>-regex</code>, <code>-wholename</code>, <code>-daystart</code>, and <code>-O0</code>..<code>-O3</code> that are not part of POSIX <code>find</code>. Scripts targeting Linux, BSD, and macOS should stick to POSIX tests/actions or explicitly guard GNU flags. Also note that <code>-delete</code> implies <code>-depth</code> (post-order traversal) in GNU <code>find</code> and fails if a directory is not empty.
+      </p>
+    </section>
+
+    <section aria-labelledby="execution-comparison">
+      <h2 id="execution-comparison">Action and Pipeline Trade-Offs</h2>
+      <p>
+        Choose actions based on process-spawn overhead, filename safety, and whether you need per-item exit status or batched arguments.
+      </p>
+
+      <table>
+        <thead>
+          <tr>
+            <th>Pattern</th>
+            <th>Execution Model</th>
+            <th>Trade-Off</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td><code>-exec cmd {} +</code></td>
+            <td>Passes batches of matched paths as command arguments.</td>
+            <td>Minimal fork/exec overhead; may invoke <code>cmd</code> multiple times if argument size approaches system limits.</td>
+          </tr>
+          <tr>
+            <td><code>-exec cmd {} \;</code></td>
+            <td>Runs <code>cmd</code> once per matched path.</td>
+            <td>High process overhead on large trees, but runs sequentially per item and exposes each exit code.</td>
+          </tr>
+          <tr>
+            <td><code>-print0 | xargs -0</code></td>
+            <td>Streams NUL-separated paths into <code>xargs</code>.</td>
+            <td>Safe for spaces, newlines, and special characters; add <code>-r</code> on GNU <code>xargs</code> to skip empty runs.</td>
+          </tr>
+          <tr>
+            <td><code>-prune -o ... -print</code></td>
+            <td>Skips descending into matched directories.</td>
+            <td>Fast on large ignore trees; requires an explicit action (like <code>-print</code>) on the non-pruned branch.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>Before and After: Hardening a Log Cleanup Command</h3>
+      <pre><code class="language-text"># BEFORE: Breaks on spaces/newlines, mis-groups -o, and forks rm per file
+find /var/log/svc -name "*.log" -o -name "*.tmp" -mtime +14 -exec rm {} \;</code></pre>
+
+      <pre><code class="language-bash"># AFTER: Explicit grouping, NUL stream, non-empty guard (-r on GNU xargs), and safe rm --
+find /var/log/svc -type f \( -name "*.log" -o -name "*.tmp" \) -mtime +14 -print0 | xargs -0 -r rm -f --</code></pre>
+    </section>
+
+    <section aria-labelledby="complexity-notes">
+      <h2 id="complexity-notes">Performance and Complexity Notes</h2>
+      <p>
+        A tree walk inspects up to <em>O(N)</em> directory entries and inodes across the target hierarchy. In production, latency is usually bound by cold page-cache/dentry misses, network filesystem round-trips, or spawning a child process per file rather than expression matching itself.
+      </p>
+      <ul>
+        <li><strong>Prune early:</strong> Pruning <code>.git</code>, <code>vendor</code>, or <code>node_modules</code> before descending prevents reading millions of irrelevant entries.</li>
+        <li><strong>Stay local:</strong> Passing <code>-xdev</code> prevents accidental walks into NFS, CIFS, <code>/proc</code>, or container mounts.</li>
+        <li><strong>Batch work:</strong> Use <code>-exec ... +</code> or <code>-print0 | xargs -0</code> instead of <code>-exec ... \;</code> or shell loops over thousands of files.</li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="examples-catalog">
+      <h2 id="examples-catalog">105 <code>find(1)</code> Command Examples With Explanations</h2>
+      <p>
+        Each command below uses realistic paths, flags, and operators. Where a flag is specific to GNU <code>findutils</code> or a particular utility, that detail is noted.
+      </p>
+
+      <h3>A. Basic Traversal, Names, Paths, and Patterns (1–20)</h3>
+      <table>
+        <thead>
+          <tr>
+            <th class="num">#</th>
+            <th class="cmd-col">Command</th>
+            <th>Explanation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="num">1</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log/nginx</code></pre></td>
+            <td>Lists every file, directory, link, and special entry under <code>/var/log/nginx</code> recursively.</td>
+          </tr>
+          <tr>
+            <td class="num">2</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /etc /opt/app -maxdepth 2</code></pre></td>
+            <td>Walks <code>/etc</code> and <code>/opt/app</code> at most 2 directory levels below each starting path.</td>
+          </tr>
+          <tr>
+            <td class="num">3</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/releases -mindepth 2 -maxdepth 2</code></pre></td>
+            <td>Matches entries strictly at depth 2 relative to <code>/srv/releases</code>, skipping top-level and deeper items.</td>
+          </tr>
+          <tr>
+            <td class="num">4</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log -name "*.log"</code></pre></td>
+            <td>Matches entries whose base filename ends with <code>.log</code>; quoting the wildcard prevents shell globbing.</td>
+          </tr>
+          <tr>
+            <td class="num">5</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/uploads -iname "*.jpg"</code></pre></td>
+            <td>Performs case-insensitive filename matching so <code>.JPG</code> and <code>.jpg</code> both match.</td>
+          </tr>
+          <tr>
+            <td class="num">6</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /opt/app -not -name "*.pyc"</code></pre></td>
+            <td>Negates the filename test (<code>! -name "*.pyc"</code> is equivalent) to exclude compiled Python files.</td>
+          </tr>
+          <tr>
+            <td class="num">7</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /etc -name "nginx*" -o -name "php*"</code></pre></td>
+            <td>Matches entries whose base name starts with <code>nginx</code> OR starts with <code>php</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">8</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/lib -path "*/cache/*"</code></pre></td>
+            <td>Matches full pathnames containing a <code>cache</code> path component rather than just the base name.</td>
+          </tr>
+          <tr>
+            <td class="num">9</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /opt/app -ipath "*/Test/*.sh"</code></pre></td>
+            <td>Matches shell scripts under any <code>Test</code> or <code>test</code> directory using case-insensitive path matching.</td>
+          </tr>
+          <tr>
+            <td class="num">10</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log -regextype posix-extended -regex ".*/access\.[0-9]{4}-[0-9]{2}-[0-9]{2}\.log"</code></pre></td>
+            <td>Uses GNU extended POSIX regular expressions against the full pathname to match dated access logs.</td>
+          </tr>
+          <tr>
+            <td class="num">11</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /etc -name "[a-c]*.conf"</code></pre></td>
+            <td>Matches <code>.conf</code> files whose names start with <code>a</code>, <code>b</code>, or <code>c</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">12</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /tmp -name "sess_????"</code></pre></td>
+            <td>Matches names matching <code>sess_</code> followed by exactly four single characters.</td>
+          </tr>
+          <tr>
+            <td class="num">13</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/data -name ".*" -not -name "." -not -name ".."</code></pre></td>
+            <td>Finds dotfiles while explicitly excluding the current and parent directory entries.</td>
+          </tr>
+          <tr>
+            <td class="num">14</td>
+            <td class="cmd-col"><pre><code class="language-bash">find / -xdev -name "core" -type f</code></pre></td>
+            <td>Searches the root filesystem only (<code>-xdev</code>) for regular files named <code>core</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">15</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/spool/cron -maxdepth 1 -type f</code></pre></td>
+            <td>Lists regular files directly inside <code>/var/spool/cron</code> without descending into subdirectories.</td>
+          </tr>
+          <tr>
+            <td class="num">16</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /opt/services -name "*.service" -o -name "*.timer"</code></pre></td>
+            <td>Finds systemd unit or timer files matching either extension.</td>
+          </tr>
+          <tr>
+            <td class="num">17</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/www -path "*/wp-content/uploads/*" -name "*.pdf"</code></pre></td>
+            <td>Restricts PDF search to upload subpaths inside <code>wp-content</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">18</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /home -maxdepth 3 -name ".ssh" -type d</code></pre></td>
+            <td>Finds <code>.ssh</code> directories up to three levels deep under <code>/home</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">19</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/cache -name "*.db" -o -name "*.sqlite*"</code></pre></td>
+            <td>Locates <code>.db</code> files or SQLite-related files such as <code>.sqlite3</code> or <code>.sqlite-wal</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">20</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /usr/local/bin -executable -type f</code></pre></td>
+            <td>Finds regular files that are executable by the current user (GNU/BSD <code>-executable</code> test).</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>B. File Types, Symlinks, Empty Entries, and Traversal Order (21–38)</h3>
+      <table>
+        <thead>
+          <tr>
+            <th class="num">#</th>
+            <th class="cmd-col">Command</th>
+            <th>Explanation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="num">21</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /etc/systemd/system -type l</code></pre></td>
+            <td>Finds symbolic links directly in systemd system configuration directories.</td>
+          </tr>
+          <tr>
+            <td class="num">22</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /etc/nginx /srv -xtype l</code></pre></td>
+            <td>Finds broken (dangling) symbolic links whose target cannot be resolved.</td>
+          </tr>
+          <tr>
+            <td class="num">23</td>
+            <td class="cmd-col"><pre><code class="language-bash">find -L /opt/current -type f -name "*.jar"</code></pre></td>
+            <td>Dereferences symbolic links throughout traversal (<code>-L</code>) to find target JAR files.</td>
+          </tr>
+          <tr>
+            <td class="num">24</td>
+            <td class="cmd-col"><pre><code class="language-bash">find -H /opt/current_release -type f -name "*.env"</code></pre></td>
+            <td>Follows symlinks only on command-line starting points (<code>-H</code>), keeping <code>lstat(2)</code> for descended entries.</td>
+          </tr>
+          <tr>
+            <td class="num">25</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/run /run -type s</code></pre></td>
+            <td>Finds Unix domain sockets (<code>-type s</code>) used by local daemons and IPC services.</td>
+          </tr>
+          <tr>
+            <td class="num">26</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /dev -type b</code></pre></td>
+            <td>Finds block special device nodes (such as disks and partitions) under <code>/dev</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">27</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /dev -type c</code></pre></td>
+            <td>Finds character special device nodes (such as terminals, <code>/dev/null</code>, and serial ports).</td>
+          </tr>
+          <tr>
+            <td class="num">28</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/spool -type p</code></pre></td>
+            <td>Finds named pipes (FIFOs, <code>-type p</code>).</td>
+          </tr>
+          <tr>
+            <td class="num">29</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /tmp/work -empty -type f</code></pre></td>
+            <td>Finds zero-byte regular files inside <code>/tmp/work</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">30</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /tmp/work -empty -type d</code></pre></td>
+            <td>Finds empty directories containing no entries other than <code>.</code> and <code>..</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">31</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/archive -depth -type d</code></pre></td>
+            <td>Processes directory contents before the directory itself (<code>-depth</code>), required before removing nested directories.</td>
+          </tr>
+          <tr>
+            <td class="num">32</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /mnt/shared -mount -type f</code></pre></td>
+            <td>Uses <code>-mount</code> (alias for <code>-xdev</code> in GNU/POSIX) to avoid crossing onto other filesystems.</td>
+          </tr>
+          <tr>
+            <td class="num">33</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log -type f -readable</code></pre></td>
+            <td>Matches regular files readable by the invoking user via <code>access(2)</code> semantics.</td>
+          </tr>
+          <tr>
+            <td class="num">34</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /opt/app -type f -writable</code></pre></td>
+            <td>Matches regular files writable by the current user.</td>
+          </tr>
+          <tr>
+            <td class="num">35</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /etc/nginx -type f -not -type l</code></pre></td>
+            <td>Matches regular files while excluding symlinks to regular files.</td>
+          </tr>
+          <tr>
+            <td class="num">36</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/lib/docker/overlay2 -xdev -maxdepth 2 -type d</code></pre></td>
+            <td>Inspects top two directory levels on the host filesystem without crossing into sub-mounts.</td>
+          </tr>
+          <tr>
+            <td class="num">37</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/media -type f -not -empty</code></pre></td>
+            <td>Finds non-empty regular files under <code>/srv/media</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">38</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/tmp -type d -empty -delete</code></pre></td>
+            <td>Deletes empty directories under <code>/var/tmp</code>; <code>-delete</code> automatically enables post-order traversal.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>C. Timestamps: mtime, atime, ctime, mmin, and -newer (39–56)</h3>
+      <table>
+        <thead>
+          <tr>
+            <th class="num">#</th>
+            <th class="cmd-col">Command</th>
+            <th>Explanation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="num">39</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log -type f -mtime -1</code></pre></td>
+            <td>Finds files modified less than 24 hours ago (exact 24-hour window logic applies; see <code>man 1 find</code>).</td>
+          </tr>
+          <tr>
+            <td class="num">40</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log/app -type f -mtime +30</code></pre></td>
+            <td>Finds files with modification time more than 30 days ago.</td>
+          </tr>
+          <tr>
+            <td class="num">41</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/backups -type f -mtime 7</code></pre></td>
+            <td>Matches files whose modification timestamp falls in the 7-day bucket relative to evaluation time.</td>
+          </tr>
+          <tr>
+            <td class="num">42</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log/app -type f -mmin -15</code></pre></td>
+            <td>Finds files modified within the last 15 minutes—useful for spotting actively written logs.</td>
+          </tr>
+          <tr>
+            <td class="num">43</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /tmp -type f -mmin +120</code></pre></td>
+            <td>Finds files whose content has not been modified for more than 120 minutes.</td>
+          </tr>
+          <tr>
+            <td class="num">44</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/cache/app -type f -atime +90</code></pre></td>
+            <td>Finds files not accessed in over 90 days (subject to <code>noatime</code> or <code>relatime</code> mount options).</td>
+          </tr>
+          <tr>
+            <td class="num">45</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /etc -type f -ctime -2</code></pre></td>
+            <td>Finds files whose inode status (permissions, ownership, or content) changed within the last 2 days.</td>
+          </tr>
+          <tr>
+            <td class="num">46</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log -daystart -type f -mtime +7</code></pre></td>
+            <td>Measures day boundaries from the start of the current day (GNU extension) rather than 24 hours back from now.</td>
+          </tr>
+          <tr>
+            <td class="num">47</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/build -type f -newer /var/run/deploy.ok</code></pre></td>
+            <td>Finds files with a newer <code>mtime</code> than <code>/var/run/deploy.ok</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">48</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/build -type f -not -newer /var/run/deploy.ok</code></pre></td>
+            <td>Finds files older than or equal in <code>mtime</code> to <code>/var/run/deploy.ok</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">49</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log -type f -newerXY "2026-12-01 00:00:00" ! -newerXY "2026-12-01 06:00:00"</code></pre></td>
+            <td>Uses GNU <code>-newerXY</code> (here <code>X=t</code> for reference timestamp, <code>Y=m</code> for target <code>mtime</code>) to select a 6-hour window.</td>
+          </tr>
+          <tr>
+            <td class="num">50</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log -type f -cmin -30</code></pre></td>
+            <td>Finds files with inode metadata or content changes in the last 30 minutes.</td>
+          </tr>
+          <tr>
+            <td class="num">51</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log -type f -amin -10</code></pre></td>
+            <td>Finds files accessed within the last 10 minutes.</td>
+          </tr>
+          <tr>
+            <td class="num">52</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/data -type f -mtime -1 -name "*.csv"</code></pre></td>
+            <td>Finds CSV files modified in the last day.</td>
+          </tr>
+          <tr>
+            <td class="num">53</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log/archive -type f -name "*.gz" -mtime +180</code></pre></td>
+            <td>Finds compressed archive logs older than 180 days.</td>
+          </tr>
+          <tr>
+            <td class="num">54</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /etc/ssl/certs -type f -mtime -7</code></pre></td>
+            <td>Finds certificate files modified in the past week.</td>
+          </tr>
+          <tr>
+            <td class="num">55</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /opt/reports -type f -newermt "2026-11-01"</code></pre></td>
+            <td>GNU shorthand for <code>-newermt</code>, matching files with <code>mtime</code> on or after November 1, 2026.</td>
+          </tr>
+          <tr>
+            <td class="num">56</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /tmp -type f -mtime +1 -printf "%TY-%Tm-%Td %TH:%TM %p\n"</code></pre></td>
+            <td>Prints formatted modification timestamps alongside paths for files older than 1 day (GNU <code>-printf</code>).</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>D. Sizes, Permissions, Ownership, and Hard Links (57–75)</h3>
+      <table>
+        <thead>
+          <tr>
+            <th class="num">#</th>
+            <th class="cmd-col">Command</th>
+            <th>Explanation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="num">57</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log -type f -size +100M</code></pre></td>
+            <td>Finds regular files larger than 100 MiB (<code>M</code> = mebibytes, 1024*1024 bytes in GNU <code>find</code>).</td>
+          </tr>
+          <tr>
+            <td class="num">58</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/assets -type f -size -1k</code></pre></td>
+            <td>Finds regular files smaller than 1 KiB (1024 bytes).</td>
+          </tr>
+          <tr>
+            <td class="num">59</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/lib -type f -size +1G</code></pre></td>
+            <td>Finds regular files larger than 1 GiB.</td>
+          </tr>
+          <tr>
+            <td class="num">60</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /tmp -type f -size 0c</code></pre></td>
+            <td>Matches files of exact size 0 bytes (<code>c</code> denotes bytes in GNU <code>find</code>).</td>
+          </tr>
+          <tr>
+            <td class="num">61</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /etc/ssh -type f -perm 0600</code></pre></td>
+            <td>Matches files whose permission bits equal exact octal mode <code>0600</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">62</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/www -type f -perm -0002</code></pre></td>
+            <td>Matches files where the world-writable bit (<code>0002</code>) is set (leading <code>-</code> = all bits in mask set).</td>
+          </tr>
+          <tr>
+            <td class="num">63</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /opt/bin -type f -perm /u+s,g+s</code></pre></td>
+            <td>Matches files with either setuid or setgid bit set (GNU <code>/</code> prefix = any bit in mask set).</td>
+          </tr>
+          <tr>
+            <td class="num">64</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /usr/bin -type f -perm -4000</code></pre></td>
+            <td>Finds setuid-root candidate binaries with octal bit <code>04000</code> set.</td>
+          </tr>
+          <tr>
+            <td class="num">65</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /tmp /var/tmp -type d -perm -1000</code></pre></td>
+            <td>Finds directories with the sticky bit (<code>01000</code>) set.</td>
+          </tr>
+          <tr>
+            <td class="num">66</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/app -user deploy -group appgrp</code></pre></td>
+            <td>Matches entries owned by user <code>deploy</code> and group <code>appgrp</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">67</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /home /srv -nouser -o -nogroup</code></pre></td>
+            <td>Finds orphaned entries whose UID or GID has no matching entry in local passwd/group databases.</td>
+          </tr>
+          <tr>
+            <td class="num">68</td>
+            <td class="cmd-col"><pre><code class="language-bash">find / -xdev -uid 1005</code></pre></td>
+            <td>Matches files owned by numeric UID <code>1005</code> on the root filesystem.</td>
+          </tr>
+          <tr>
+            <td class="num">69</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /opt/scripts -type f -name "*.sh" -not -perm -0100</code></pre></td>
+            <td>Finds shell scripts missing owner execute permission (<code>0100</code>).</td>
+          </tr>
+          <tr>
+            <td class="num">70</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log -type f -links +1</code></pre></td>
+            <td>Finds files with more than one hard link (<code>-links +1</code>).</td>
+          </tr>
+          <tr>
+            <td class="num">71</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/data -samefile /srv/data/golden.bin</code></pre></td>
+            <td>Finds hard links or identical inode/device targets matching <code>golden.bin</code> (GNU <code>-samefile</code>).</td>
+          </tr>
+          <tr>
+            <td class="num">72</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/lib/app -inum 1839204</code></pre></td>
+            <td>Finds entries matching inode number <code>1839204</code>—helpful for deleting files with weird names.</td>
+          </tr>
+          <tr>
+            <td class="num">73</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /etc -type f -not -user root</code></pre></td>
+            <td>Finds files under <code>/etc</code> not owned by <code>root</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">74</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/www -type d -not -perm -0755</code></pre></td>
+            <td>Finds directories under <code>/var/www</code> lacking standard <code>rwxr-xr-x</code> permissions.</td>
+          </tr>
+          <tr>
+            <td class="num">75</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/backups -type f -size +10M -size -500M</code></pre></td>
+            <td>Finds backup files strictly between 10 MiB and 500 MiB.</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>E. Actions: -exec, -execdir, -ok, -delete, -printf, and -print0 (76–90)</h3>
+      <table>
+        <thead>
+          <tr>
+            <th class="num">#</th>
+            <th class="cmd-col">Command</th>
+            <th>Explanation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="num">76</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log/app -type f -name "*.log" -exec grep -Hn "ERROR" {} +</code></pre></td>
+            <td>Batches matching log files into <code>grep -Hn</code> invocations, printing filename and line number.</td>
+          </tr>
+          <tr>
+            <td class="num">77</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/configs -type f -name "*.tmpl" -exec sh -c 'for f; do diff -u "$f" "${f%.tmpl}"; done' _ {} +</code></pre></td>
+            <td>Passes a batch of matched files as positional parameters (<code>$1, $2, ...</code>) into a POSIX <code>sh</code> snippet after dummy <code>$0</code> (<code>_</code>).</td>
+          </tr>
+          <tr>
+            <td class="num">78</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /opt/app -type f -name "*.sh" -exec chmod 0750 {} +</code></pre></td>
+            <td>Updates permissions on matching scripts in batches with minimal process spawns.</td>
+          </tr>
+          <tr>
+            <td class="num">79</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log/old -type f -name "*.log" -exec gzip -9 {} +</code></pre></td>
+            <td>Compresses matching log files in batches using <code>gzip -9</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">80</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/work -type f -name "*.tmp" -execdir rm -f {} +</code></pre></td>
+            <td>Runs <code>rm</code> with the matched file's containing directory as current working directory (GNU/BSD <code>-execdir</code>), reducing path-race risks.</td>
+          </tr>
+          <tr>
+            <td class="num">81</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /tmp/cleanup -type f -name "*.bak" -ok rm -i {} \;</code></pre></td>
+            <td>Prompts interactively before executing <code>rm</code> on each matched file.</td>
+          </tr>
+          <tr>
+            <td class="num">82</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log/app -type f -name "debug_*.log" -mtime +7 -delete</code></pre></td>
+            <td>Deletes matching files directly inside <code>find</code> without spawning <code>rm</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">83</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/data -type f -printf "%s %p\n" | sort -rn | head -n 20</code></pre></td>
+            <td>Prints byte size and path per file (GNU <code>-printf</code>), sorts numerically descending, and shows top 20 largest files.</td>
+          </tr>
+          <tr>
+            <td class="num">84</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log -type f -print0 | tar --null -T - -czf /var/backups/logs.tar.gz</code></pre></td>
+            <td>Feeds a NUL-delimited path stream into GNU <code>tar --null -T -</code> to archive paths with spaces or newlines safely.</td>
+          </tr>
+          <tr>
+            <td class="num">85</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/src -type f -name "*.py" -print0 | xargs -0 -P 4 wc -l</code></pre></td>
+            <td>Counts lines across Python files using up to 4 parallel <code>xargs</code> workers (<code>-P 4</code>).</td>
+          </tr>
+          <tr>
+            <td class="num">86</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /etc/nginx -type f -exec sha256sum {} + &gt; /var/lib/audit/nginx.sha256</code></pre></td>
+            <td>Generates a SHA-256 checksum manifest for all files under <code>/etc/nginx</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">87</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log/app -type f -name "*.log" -size +50M -exec truncate -s 0 {} +</code></pre></td>
+            <td>Truncates oversized log files in place without changing file descriptors held by running processes.</td>
+          </tr>
+          <tr>
+            <td class="num">88</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/incoming -type f -mmin +5 -exec mv -t /srv/processing {} +</code></pre></td>
+            <td>Moves files untouched for at least 5 minutes into <code>/srv/processing</code> using GNU <code>mv -t</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">89</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /opt/app -type f -name "*.conf" -exec grep -q "DEBUG=true" {} \; -print</code></pre></td>
+            <td>Tests each file with <code>grep -q</code>; because <code>grep -q</code> exits 0 on match, <code>-print</code> runs only for matching files.</td>
+          </tr>
+          <tr>
+            <td class="num">90</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log -type f -name "*.log" | wc -l</code></pre></td>
+            <td>Counts newline-delimited matching log paths (safe when filenames do not contain embedded newlines).</td>
+          </tr>
+        </tbody>
+      </table>
+
+      <h3>F. Pruning, Boolean Grouping, and Complex Production Scenarios (91–105)</h3>
+      <table>
+        <thead>
+          <tr>
+            <th class="num">#</th>
+            <th class="cmd-col">Command</th>
+            <th>Explanation</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td class="num">91</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /repo -name ".git" -prune -o -type f -print</code></pre></td>
+            <td>Skips descending into <code>.git</code> directories while printing all regular files elsewhere in <code>/repo</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">92</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/app \( -path "*/cache/*" -o -path "*/tmp/*" \) -prune -o -type f -mtime -1 -print</code></pre></td>
+            <td>Prunes <code>cache</code> and <code>tmp</code> subtrees and prints regular files modified within the last day outside those paths.</td>
+          </tr>
+          <tr>
+            <td class="num">93</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log -type f \( -name "*.err" -o -name "*.fail" \) -size +10k -print</code></pre></td>
+            <td>Finds regular <code>.err</code> or <code>.fail</code> files larger than 10 KiB; parentheses ensure <code>-size +10k</code> applies to both extensions.</td>
+          </tr>
+          <tr>
+            <td class="num">94</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/web -type f \( -not -name "*.css" -and -not -name "*.js" \)</code></pre></td>
+            <td>Finds regular files that are neither CSS nor JavaScript assets using explicit De Morgan grouping.</td>
+          </tr>
+          <tr>
+            <td class="num">95</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /home -xdev -maxdepth 4 -type f \( -name "*.pem" -o -name "*.key" -o -name "id_rsa*" \) -perm -0004</code></pre></td>
+            <td>Audits private key/credential filenames that are world-readable (<code>0004</code>) within four levels on the local filesystem.</td>
+          </tr>
+          <tr>
+            <td class="num">96</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/spool/jobs -type f -mmin +30 -name "*.lock" -ls</code></pre></td>
+            <td>Finds stale <code>.lock</code> files older than 30 minutes and prints detailed metadata with <code>-ls</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">97</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /opt/app -type f -name "*.sh" -exec head -n 1 {} + | grep -v "^#!/bin/sh\|^#!/usr/bin/env bash"</code></pre></td>
+            <td>Inspects the first line of shell scripts in batches and flags non-standard or missing shebang lines.</td>
+          </tr>
+          <tr>
+            <td class="num">98</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/exports -type f -name "*.parquet" -mmin -120 -not -empty -print0 | xargs -0 -r stat -c "%n %s %y"</code></pre></td>
+            <td>Finds non-empty Parquet exports created/modified in the last 2 hours and prints name, size, and timestamp.</td>
+          </tr>
+          <tr>
+            <td class="num">99</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /etc -type f -mtime -1 -exec stat -c "%a %U:%G %y %n" {} + | sort -k3</code></pre></td>
+            <td>Lists <code>/etc</code> files modified in the last 24 hours with octal mode, owner/group, and timestamp sorted chronologically.</td>
+          </tr>
+          <tr>
+            <td class="num">100</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/lib/containers -xdev -name "overlay2" -prune -o -type f -size +200M -print</code></pre></td>
+            <td>Prunes <code>overlay2</code> layer directories while locating large files elsewhere in container state.</td>
+          </tr>
+          <tr>
+            <td class="num">101</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/builds -mindepth 1 -maxdepth 1 -type d -mtime +14 -print0 | xargs -0 -r rm -rf --</code></pre></td>
+            <td>Removes top-level build directories older than 14 days safely via NUL-delimited <code>xargs</code> and <code>rm -rf --</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">102</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /opt/data -type f -name "*.json" -exec python3 -m json.tool {} &gt; /dev/null \; -o -name "*.json" -print</code></pre></td>
+            <td>Validates JSON files with <code>python3 -m json.tool</code> and prints any <code>.json</code> file where validation exits non-zero.</td>
+          </tr>
+          <tr>
+            <td class="num">103</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /srv/logs -type f -name "*.log" -printf "%s\n" | awk '{sum+=$1} END {print sum}'</code></pre></td>
+            <td>Computes total byte size across matching <code>.log</code> files using <code>-printf "%s\n"</code> and <code>awk</code>.</td>
+          </tr>
+          <tr>
+            <td class="num">104</td>
+            <td class="cmd-col"><pre><code class="language-bash">find /var/log/app -type f -name "*.log*" -not -name "*.gz" -mtime +3 -print0 | xargs -0 -r gzip -9</code></pre></td>
+            <td>Compresses uncompressed rotated/old log files older than 3 days without re-compressing <code>.gz</code> files.</td>
+          </tr>
+          <tr>
+            <td class="num">105</td>
+            <td class="cmd-col"><pre><code class="language-bash">find -O3 /srv/search_index -xdev -type f -name "*.idx" -size +50M -mtime -7 -print</code></pre></td>
+            <td>Enables GNU optimizer level <code>-O3</code> to reorder costlier/more selective tests while preserving expression semantics.</td>
+          </tr>
+        </tbody>
+      </table>
+    </section>
+
+    <section aria-labelledby="key-takeaways">
+      <h2 id="key-takeaways">Key Takeaways</h2>
+      <ul>
+        <li>Always group OR conditions with <code>\( ... -o ... \)</code> because implicit AND binds tighter than <code>-o</code>.</li>
+        <li>Use <code>-xdev</code> and <code>-prune</code> to keep walks scoped to local filesystems and skip large irrelevant subtrees.</li>
+        <li>Use <code>-print0</code> with <code>xargs -0</code> or <code>-exec ... +</code> to handle tricky filenames and reduce child-process overhead.</li>
+        <li>Verify GNU-specific flags (such as <code>-printf</code>, <code>-samefile</code>, <code>-O3</code>, or <code>xargs -r</code>) against your target OS manuals before deploying across fleets.</li>
+      </ul>
+    </section>
+
+    <section aria-labelledby="further-reading">
+      <h2 id="further-reading">Further Reading</h2>
+      <ul>
+        <li><code>man 1 find</code> — Complete reference for tests, actions, operators, traversal options, and GNU extensions.</li>
+        <li><code>man 1 xargs</code> — Argument-list construction and NUL-delimited input handling.</li>
+        <li>POSIX.1 <code>find</code> specification — Standard portable behavior across Unix and Linux environments.</li>
+      </ul>
+    </section>
+
+    <footer class="author-box">
+      <strong>About the Author:</strong> <strong>Shiva Prabhu Shivanoori</strong> is a database and systems architect focused on reliable production operations and Unix/Linux automation. Browse more technical articles and utilities on <a href="https://github.com/iamshivap" rel="noopener noreferrer">GitHub (@iamshivap)</a> or connect on <a href="https://www.linkedin.com/in/shivaprabhus/" rel="noopener noreferrer">LinkedIn</a>.
+    </footer>
+  </article>
+
+</body>
+</html>
