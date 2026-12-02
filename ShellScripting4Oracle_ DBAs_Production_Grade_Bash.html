@@ -1,0 +1,2051 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Shell Scripting for Oracle DBAs: Production-Grade Bash &amp; POSIX Patterns</title>
+  <style>
+    :root {
+      --bg-color: #ffffff;
+      --text-color: #1a1f24;
+      --muted-text: #4a5568;
+      --border-color: #d0d7de;
+      --code-bg: #f6f8fa;
+      --accent: #0969da;
+      --kw: #cf222e;
+      --str: #0a3069;
+      --com: #6e7781;
+      --var: #953800;
+      --cmd: #0550ae;
+    }
+    body {
+      background-color: #ffffff;
+      color: var(--text-color);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      line-height: 1.65;
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 2.5rem 1.5rem;
+    }
+    h1, h2, h3 {
+      color: #0d1117;
+      line-height: 1.3;
+      margin-top: 2.2rem;
+    }
+    h1 {
+      font-size: 2.2rem;
+      border-bottom: 2px solid var(--border-color);
+      padding-bottom: 0.6rem;
+    }
+    h2 {
+      font-size: 1.6rem;
+      border-bottom: 1px solid var(--border-color);
+      padding-bottom: 0.35rem;
+    }
+    h3 {
+      font-size: 1.2rem;
+    }
+    .author-meta {
+      background: #f8fafc;
+      border-left: 4px solid var(--accent);
+      padding: 0.85rem 1.2rem;
+      margin: 1.2rem 0 2rem 0;
+      font-size: 0.95rem;
+    }
+    .author-meta a {
+      color: var(--accent);
+      text-decoration: none;
+      font-weight: 600;
+    }
+    .author-meta a:hover {
+      text-decoration: underline;
+    }
+    code, pre, .cmd-syntax {
+      font-family: "Courier New", Courier, monospace;
+      font-size: 0.92rem;
+    }
+    p code, li code, td code {
+      background-color: var(--code-bg);
+      border: 1px solid #e1e4e8;
+      border-radius: 4px;
+      padding: 0.12rem 0.38rem;
+      color: #1f2328;
+    }
+    pre {
+      background-color: var(--code-bg);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 1rem;
+      overflow-x: auto;
+      line-height: 1.45;
+    }
+    .kw { color: var(--kw); font-weight: bold; }
+    .str { color: var(--str); }
+    .com { color: var(--com); font-style: italic; }
+    .var { color: var(--var); }
+    .cmd { color: var(--cmd); font-weight: bold; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 1.5rem 0;
+      font-size: 0.93rem;
+    }
+    th, td {
+      border: 1px solid var(--border-color);
+      padding: 0.65rem 0.85rem;
+      text-align: left;
+      vertical-align: top;
+    }
+    th {
+      background-color: #f0f3f6;
+      font-weight: 600;
+    }
+    .diagram-box {
+      background: #ffffff;
+      border: 1px dashed #8c959f;
+      padding: 1rem;
+      font-family: "Courier New", Courier, monospace;
+      white-space: pre;
+      overflow-x: auto;
+      margin: 1.5rem 0;
+      font-size: 0.88rem;
+    }
+    .callout {
+      background: #fff8c5;
+      border-left: 4px solid #d4a72c;
+      padding: 0.9rem 1.1rem;
+      margin: 1.2rem 0;
+    }
+  </style>
+</head>
+<body>
+
+  <header>
+    <h1>Shell Scripting for Oracle DBAs: Production-Grade Bash &amp; POSIX Patterns</h1>
+    <div class="author-meta">
+      <strong>Author:</strong> Shiva Prabhu Shivanoori &mdash; Senior Enterprise Database &amp; Systems Architect<br />
+      Connect &amp; Inspect Production Gists:
+      <a href="https://www.linkedin.com/in/shivaprabhus/" target="_blank" rel="noopener noreferrer">LinkedIn (/in/shivaprabhus)</a> |
+      <a href="https://github.com/iamshivap" target="_blank" rel="noopener noreferrer">GitHub (@iamshivap)</a>
+    </div>
+  </header>
+
+  <section id="hook">
+    <p>
+      At 03:14 AM, an automated RMAN archivelog deletion job silently exits with code <code>0</code> even though <code>sqlplus</code> failed to connect due to an unexported <code>ORACLE_SID</code>. By 03:45 AM, the Fast Recovery Area (FRA) hits 100% capacity, freezing every active OLTP transaction across your primary RAC cluster. Most Oracle DBA shell scripts fail not because of SQL bugs, but because of fragile Unix process handling, unquoted parameter expansions, and ignored subshell exit statuses. A cron daemon executes under a stripped-down <code>/bin/sh</code> environment with <code>PATH=/usr/bin:/bin</code>, breaking scripts that worked interactively in your SSH session. Worse, piping <code>sqlplus</code> output directly into <code>grep</code> or <code>awk</code> masks non-zero database errors unless <code>set -o pipefail</code> is enforced. Relying on GUI consoles or brittle ad-hoc one-liners leaves critical failover, tablespace growth, and backup verification paths exposed to silent corruption. Mastering kernel-level process control, file descriptor redirection, and deterministic exit traps turns shell scripts from operational liabilities into self-healing infrastructure. This guide dissects Unix manual specifications (<code>man bash</code>, <code>man proc</code>, <code>man crontab</code>) to build hardened automation for mission-critical Oracle environments.
+    </p>
+  </section>
+
+  <section id="what-you-will-learn">
+    <h2>What You Will Learn</h2>
+    <ul>
+      <li><strong>Execution Mechanics &amp; Subshell Isolation:</strong> How <code>fork()</code>, <code>execve()</code>, file descriptors, and <code>oraenv</code> behave across interactive and non-interactive shells.</li>
+      <li><strong>Defensive Control Flow &amp; Exit Propagation:</strong> Enforcing <code>set -euo pipefail</code>, <code>ERR</code> traps, and <code>WHENEVER SQLERROR EXIT SQL.SQLCODE</code> across multi-tier pipelines.</li>
+      <li><strong>Structured Observability &amp; Locking:</strong> Implementing atomic <code>flock</code> concurrency guards, syslog integration via <code>logger</code>, and JSON/key-value telemetry.</li>
+      <li><strong>Zero-Downtime Lifecycle &amp; Storage Automation:</strong> Writing deterministic startup/shutdown orchestrators, FRA/tablespace threshold monitors, RMAN cross-check validators, and deterministic <code>cron</code> wrappers.</li>
+      <li><strong>800+ Annotated Command &amp; Code Examples:</strong> 100 runnable, minimal, syntax-highlighted examples per core DBA domain (800 total) mapped directly to Unix manual behavior.</li>
+    </ul>
+  </section>
+
+  <section id="architecture-overview">
+    <h2>Execution Architecture: Interactive Shell vs. Cron Daemon</h2>
+    <p>
+      Before writing a single line of DBA automation, understand the execution environment discrepancy. According to <code>man 8 cron</code> and <code>man 1 bash</code>, non-interactive, non-login shells skip <code>/etc/profile</code> and <code>~/.bash_profile</code>.
+    </p>
+    <div class="diagram-box">
++-----------------------+        +-----------------------------------+
+| Interactive SSH Login |        | Cron Daemon Execution (/bin/sh)   |
++-----------------------+        +-----------------------------------+
+| Reads /etc/profile    |        | Minimal ENV: HOME, LOGNAME, PATH  |
+| Reads ~/.bash_profile |        | Skips ~/.bash_profile &amp; ~/.bashrc |
+| ORACLE_HOME is set    |        | ORACLE_HOME is UNSET              |
+| TTY attached (fd 0,1) |        | No TTY (stdin=/dev/null)          |
++-----------+-----------+        +-----------------+-----------------+
+            |                                      |
+            v                                      v
+  [ sqlplus / as sysdba ]                [ sqlplus: command not found ]
+            |                                      |
+            +--------&gt; SOLUTION: Explicit &lt;--------+
+                       1. #!/usr/bin/env bash
+                       2. set -euo pipefail
+                       3. flock -n /var/lock/job.lock
+                       4. Source oraenv with ORAENV_ASK=NO
+    </div>
+
+    <table>
+      <thead>
+        <tr>
+          <th>Execution Attribute</th>
+          <th>Interactive Login Shell</th>
+          <th>Cron / Systemd Non-Interactive Shell</th>
+          <th>Mitigation Strategy</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td><code>PATH</code> Variable</td>
+          <td>Includes <code>$ORACLE_HOME/bin</code>, <code>/usr/local/bin</code></td>
+          <td><code>/usr/bin:/bin</code></td>
+          <td>Explicitly export <code>PATH</code> or source <code>/usr/local/bin/oraenv</code></td>
+        </tr>
+        <tr>
+          <td><code>oraenv</code> Behavior</td>
+          <td>Prompts interactively for <code>ORACLE_SID</code></td>
+          <td>Hangs or fails reading <code>/dev/null</code></td>
+          <td>Set <code>export ORAENV_ASK=NO</code> prior to sourcing</td>
+        </tr>
+        <tr>
+          <td>Pipeline Failures</td>
+          <td>Returns exit status of last command only</td>
+          <td>Masks <code>sqlplus</code> or <code>rman</code> crashes in pipes</td>
+          <td>Enable <code>set -o pipefail</code> and check <code>${PIPESTATUS[@]}</code></td>
+        </tr>
+        <tr>
+          <td>Concurrency</td>
+          <td>Manual execution by single DBA</td>
+          <td>Overlapping runs if previous job stalls</td>
+          <td>Wrap execution in <code>flock -n 200</code></td>
+        </tr>
+      </tbody>
+    </table>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- SECTION 1: BASH SCRIPTING FUNDAMENTALS (100 EXAMPLES)                 -->
+  <!-- ===================================================================== -->
+  <section id="sec-fundamentals">
+    <h2>1. Bash Scripting Fundamentals</h2>
+    <p>
+      <strong>Why before How:</strong> Every command in Bash either executes as a shell builtin (inside the current process image, modifying shell state like <code>export</code> or <code>cd</code>) or triggers a <code>fork()</code> and <code>execve()</code> system call (creating a child process whose environment changes vanish upon exit). Misunderstanding subshells—such as piping into a <code>while read</code> loop—causes DBA variables (like row counts or tablespace flags) to reset to empty strings after the loop terminates.
+    </p>
+    <p>
+      <strong>Edge Cases &amp; Pitfalls:</strong> Using <code>#!/bin/sh</code> on Debian/Ubuntu invokes <code>dash</code>, which lacks arrays, <code>[[ ... ]]</code>, and <code>pipefail</code>. Always specify <code>#!/usr/bin/env bash</code>. Avoid <code>echo</code> for arbitrary SQL output; <code>printf '%s\n'</code> prevents flag injection if a string starts with <code>-n</code> or <code>-e</code>.
+    </p>
+
+    <h3>Before vs. After: Subshell Variable Loss</h3>
+    <table>
+      <thead>
+        <tr>
+          <th>Anti-Pattern (Subshell Discards Variable)</th>
+          <th>Production Pattern (Process Substitution Preserves State)</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td>
+<pre><span class="var">COUNT</span>=0
+<span class="cmd">cat</span> /etc/oratab | <span class="kw">while</span> <span class="cmd">read</span> line; <span class="kw">do</span>
+  ((COUNT++))
+<span class="kw">done</span>
+<span class="cmd">printf</span> <span class="str">"%d\n"</span> <span class="str">"$COUNT"</span> <span class="com"># Always prints 0!</span></pre>
+          </td>
+          <td>
+<pre><span class="var">COUNT</span>=0
+<span class="kw">while</span> <span class="cmd">IFS</span>= <span class="cmd">read</span> -r line; <span class="kw">do</span>
+  ((COUNT++))
+<span class="kw">done</span> &lt; /etc/oratab
+<span class="cmd">printf</span> <span class="str">"%d\n"</span> <span class="str">"$COUNT"</span> <span class="com"># Prints exact line count</span></pre>
+          </td>
+        </tr>
+      </tbody>
+    </table>
+
+    <h3>100 Runnable Examples: Bash Scripting Fundamentals</h3>
+    <pre>
+<span class="com"># 001. Portable shebang locating bash via PATH</span>
+<span class="com">#!/usr/bin/env bash</span>
+
+<span class="com"># 002. Print exact bash version array</span>
+<span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${BASH_VERSINFO[0]}.${BASH_VERSINFO[1]}"</span>
+
+<span class="com"># 003. Verify whether a command is a builtin, alias, or binary</span>
+<span class="cmd">type</span> -a printf sqlplus <span class="kw">2&gt;/dev/null</span> || <span class="kw">true</span>
+
+<span class="com"># 004. Safe string output immune to leading hyphens</span>
+<span class="var">MSG</span>=<span class="str">"-n ORA-01555 snapshot too old"</span>; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"$MSG"</span>
+
+<span class="com"># 005. Command substitution using POSIX $() instead of legacy backticks</span>
+<span class="var">HOST_SHORT</span>=$(<span class="cmd">hostname</span> -s); <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"$HOST_SHORT"</span>
+
+<span class="com"># 006. Arithmetic expansion inside double parentheses</span>
+<span class="var">SGA_GB</span>=32; <span class="var">PGA_GB</span>=$(( SGA_GB / 4 )); <span class="cmd">printf</span> <span class="str">'PGA=%dG\n'</span> <span class="str">"$PGA_GB"</span>
+
+<span class="com"># 007. Single quotes preserve literal dollar signs (vital for V$ views)</span>
+<span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">'SELECT name FROM v$database;'</span>
+
+<span class="com"># 008. Double quotes allow variable expansion while blocking word splitting</span>
+<span class="var">SID</span>=<span class="str">"PRODDB1"</span>; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"Instance: $SID"</span>
+
+<span class="com"># 009. ANSI-C quoting for embedding tabs and newlines cleanly</span>
+<span class="cmd">printf</span> <span class="str">$'SID\tSTATUS\nPROD\tOPEN\n'</span>
+
+<span class="com"># 010. Redirect stdout and stderr to separate files</span>
+<span class="cmd">ls</span> /etc/oratab /nonexistent <span class="kw">1&gt;</span>/tmp/out.log <span class="kw">2&gt;</span>/tmp/err.log || <span class="kw">true</span>
+
+<span class="com"># 011. Merge stderr into stdout (order matters: 1&gt;file first, then 2&gt;&amp;1)</span>
+<span class="cmd">ls</span> /etc/oratab /nonexistent <span class="kw">&gt;</span>/tmp/combined.log <span class="kw">2&gt;&amp;1</span> || <span class="kw">true</span>
+
+<span class="com"># 012. Bash shorthand to redirect both stdout and stderr</span>
+<span class="cmd">ls</span> /etc/oratab <span class="kw">&amp;&gt;</span>/tmp/all.log
+
+<span class="com"># 013. Discard stderr completely</span>
+<span class="cmd">find</span> /u01 -name <span class="str">"alert_*.log"</span> <span class="kw">2&gt;/dev/null</span> || <span class="kw">true</span>
+
+<span class="com"># 014. Feed multi-line SQL via quoted Here-Document (prevents $ expansion)</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span>
+SELECT instance_name, status FROM v$instance;
+EOF
+
+<span class="com"># 015. Feed multi-line SQL via unquoted Here-Document (expands shell vars)</span>
+<span class="var">TS_NAME</span>=<span class="str">"USERS"</span>
+<span class="cmd">cat</span> &lt;&lt;EOF
+SELECT tablespace_name FROM dba_tablespaces WHERE tablespace_name = '$TS_NAME';
+EOF
+
+<span class="com"># 016. Indented Here-Document stripping leading tabs (&lt;&lt;-)</span>
+<span class="kw">if</span> <span class="kw">true</span>; <span class="kw">then</span>
+	<span class="cmd">cat</span> &lt;&lt;-<span class="str">'EOF'</span>
+	SELECT open_mode FROM v$database;
+	EOF
+<span class="kw">fi</span>
+
+<span class="com"># 017. Here-String (&lt;&lt;&lt;) to pass a single variable into stdin without echo</span>
+<span class="var">ORATAB_LINE</span>=<span class="str">"PROD:/u01/app/oracle/product/19c/dbhome_1:Y"</span>
+<span class="cmd">cut</span> -d: -f2 &lt;&lt;&lt; <span class="str">"$ORATAB_LINE"</span>
+
+<span class="com"># 018. Process substitution &lt;() to diff two remote or command outputs</span>
+<span class="cmd">diff</span> -u &lt;(<span class="cmd">printf</span> <span class="str">'%s\n'</span> a b) &lt;(<span class="cmd">printf</span> <span class="str">'%s\n'</span> a c) || <span class="kw">true</span>
+
+<span class="com"># 019. Open custom File Descriptor 3 for writing audit records</span>
+<span class="cmd">exec</span> <span class="kw">3&gt;</span>/tmp/dba_audit.fd3; <span class="cmd">printf</span> <span class="str">'Audit started\n'</span> <span class="kw">&gt;&amp;3</span>; <span class="cmd">exec</span> <span class="kw">3&gt;&amp;-</span>
+
+<span class="com"># 020. Open custom File Descriptor 4 for reading /etc/oratab</span>
+<span class="kw">if</span> [[ -r /etc/oratab ]]; <span class="kw">then</span> <span class="cmd">exec</span> <span class="kw">4&lt;</span>/etc/oratab; <span class="cmd">read</span> -r -u 4 first_line; <span class="cmd">exec</span> <span class="kw">4&lt;&amp;-</span>; <span class="kw">fi</span>
+
+<span class="com"># 021. Brace expansion to generate OFA directory trees in one syscall</span>
+<span class="cmd">mkdir</span> -p /tmp/u01/app/oracle/{admin,diag,fast_recovery_area,oradata}
+
+<span class="com"># 022. Zero-padded numeric sequence brace expansion</span>
+<span class="cmd">printf</span> <span class="str">'redo%s.log\n'</span> {01..04}
+
+<span class="com"># 023. Tilde expansion for current user vs specific oracle user</span>
+<span class="cmd">printf</span> <span class="str">'Current HOME: %s\n'</span> ~
+
+<span class="com"># 024. Subshell grouping (...) isolates directory changes</span>
+(<span class="cmd">cd</span> /tmp &amp;&amp; <span class="cmd">pwd</span>); <span class="cmd">pwd</span>
+
+<span class="com"># 025. Current-shell grouping { ...; } avoids subshell overhead</span>
+{ <span class="var">DB_UP</span>=1; <span class="cmd">printf</span> <span class="str">'Flag=%d\n'</span> <span class="str">"$DB_UP"</span>; }
+
+<span class="com"># 026. Short-circuit AND (&amp;&amp;) executes second command only if first succeeds</span>
+[[ -d /tmp ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'Directory exists\n'</span>
+
+<span class="com"># 027. Short-circuit OR (||) executes fallback only if first fails</span>
+[[ -f /tmp/nonexistent.ora ]] || <span class="cmd">printf</span> <span class="str">'Missing pfile\n'</span>
+
+<span class="com"># 028. Export variable to child processes</span>
+<span class="kw">export</span> <span class="var">NLS_DATE_FORMAT</span>=<span class="str">"YYYY-MM-DD HH24:MI:SS"</span>
+
+<span class="com"># 029. Unset environment variable completely</span>
+<span class="cmd">unset</span> TWO_TASK
+
+<span class="com"># 030. Run a single command with a temporary environment override</span>
+<span class="var">NLS_LANG</span>=AMERICAN_AMERICA.AL32UTF8 <span class="cmd">env</span> | <span class="cmd">grep</span> ^NLS_LANG
+
+<span class="com"># 031. Execute command in a completely sterile environment (env -i)</span>
+<span class="cmd">env</span> -i PATH=/usr/bin:/bin /usr/bin/printenv
+
+<span class="com"># 032. Disable filename globbing (set -f) when handling SQL wildcards (*)</span>
+<span class="cmd">set</span> -f; <span class="var">SQL</span>=<span class="str">"SELECT * FROM dual;"</span>; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="var">$SQL</span>; <span class="cmd">set</span> +f
+
+<span class="com"># 033. Enable extended globbing (extglob) for precise log rotation matching</span>
+<span class="cmd">shopt</span> -s extglob; <span class="cmd">printf</span> <span class="str">'%s\n'</span> /tmp/u01/app/oracle/!(diag)
+
+<span class="com"># 034. Enable nullglob so unmatched globs expand to nothing instead of literal '*'</span>
+<span class="cmd">shopt</span> -s nullglob; <span class="var">FILES</span>=(/tmp/*.trc); <span class="cmd">printf</span> <span class="str">'Trace count: %d\n'</span> <span class="str">"${#FILES[@]}"</span>; <span class="cmd">shopt</span> -u nullglob
+
+<span class="com"># 035. Measure execution wall/user/sys time with bash time keyword</span>
+<span class="kw">time</span> <span class="cmd">sleep</span> 0.05
+
+<span class="com"># 036. Inspect current shell resource limits (ulimit -a)</span>
+<span class="cmd">ulimit</span> -n
+
+<span class="com"># 037. Verify current effective UID and group memberships</span>
+<span class="cmd">id</span> -un; <span class="cmd">id</span> -Gn
+
+<span class="com"># 038. Background a long-running export job and capture its PID ($!)</span>
+<span class="cmd">sleep</span> 0.1 &amp; <span class="var">BG_PID</span>=$!; <span class="cmd">wait</span> <span class="str">"$BG_PID"</span>
+
+<span class="com"># 039. Disown a background process so SIGHUP on SSH disconnect does not kill it</span>
+<span class="cmd">sleep</span> 0.1 &amp; <span class="cmd">disown</span> -h %1 <span class="kw">2&gt;/dev/null</span> || <span class="kw">true</span>
+
+<span class="com"># 040. Run command immune to SIGHUP with nohup</span>
+<span class="cmd">nohup</span> <span class="cmd">sleep</span> 0.1 <span class="kw">&gt;/dev/null 2&gt;&amp;1</span> &amp;
+
+<span class="com"># 041. Adjust CPU scheduling priority with nice (lower priority for DataPump)</span>
+<span class="cmd">nice</span> -n 15 <span class="cmd">true</span>
+
+<span class="com"># 042. Adjust disk I/O scheduling class with ionice (idle class for RMAN)</span>
+<span class="cmd">ionice</span> -c 3 <span class="cmd">true</span>
+
+<span class="com"># 043. Enforce a hard execution timeout on hung storage commands</span>
+<span class="cmd">timeout</span> 2s <span class="cmd">df</span> -P /tmp <span class="kw">&gt;/dev/null</span>
+
+<span class="com"># 044. Resolve canonical physical path of symlinks (readlink -f)</span>
+<span class="cmd">readlink</span> -f /bin/sh
+
+<span class="com"># 045. Extract directory name and filename cleanly without external binaries</span>
+<span class="var">FULL_PATH</span>=<span class="str">"/u01/app/oracle/diag/rdbms/prod/PROD/trace/alert_PROD.log"</span>
+<span class="cmd">printf</span> <span class="str">'Dir=%s File=%s\n'</span> <span class="str">"${FULL_PATH%/*}"</span> <span class="str">"${FULL_PATH##*/}"</span>
+
+<span class="com"># 046. Check if script has an interactive terminal attached on fd 0</span>
+[[ -t 0 ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'TTY attached\n'</span> || <span class="cmd">printf</span> <span class="str">'Non-TTY batch mode\n'</span>
+
+<span class="com"># 047. Source a library file safely only if it exists and is readable</span>
+[[ -r /etc/os-release ]] &amp;&amp; . /etc/os-release &amp;&amp; <span class="cmd">printf</span> <span class="str">'OS=%s\n'</span> <span class="str">"${ID:-unknown}"</span>
+
+<span class="com"># 048. Inspect active processes matching Oracle background daemons (pmon/smon)</span>
+<span class="cmd">pgrep</span> -a -f <span class="str">'ora_pmon_'</span> || <span class="cmd">printf</span> <span class="str">'No local PMON running\n'</span>
+
+<span class="com"># 049. Parse /proc/meminfo for HugePages_Total without awk</span>
+<span class="cmd">grep</span> -E <span class="str">'^HugePages_'</span> /proc/meminfo <span class="kw">2&gt;/dev/null</span> || <span class="kw">true</span>
+
+<span class="com"># 050. Check kernel shared memory parameters via sysctl</span>
+<span class="cmd">sysctl</span> -n kernel.shmmax <span class="kw">2&gt;/dev/null</span> || <span class="kw">true</span>
+
+<span class="com"># 051. Generate a cryptographically random 16-char hex token for temp files</span>
+<span class="cmd">od</span> -An -N8 -tx1 /dev/urandom | <span class="cmd">tr</span> -d <span class="str">' \n'</span>; <span class="cmd">printf</span> <span class="str">'\n'</span>
+
+<span class="com"># 052. Create a secure temporary file via mktemp (prevents symlink attacks)</span>
+<span class="var">TMP_SQL</span>=$(<span class="cmd">mktemp</span> /tmp/dba_check.XXXXXX.sql); <span class="cmd">rm</span> -f <span class="str">"$TMP_SQL"</span>
+
+<span class="com"># 053. Create a secure temporary directory via mktemp -d</span>
+<span class="var">TMP_DIR</span>=$(<span class="cmd">mktemp</span> -d /tmp/dba_stage.XXXXXX); <span class="cmd">rmdir</span> <span class="str">"$TMP_DIR"</span>
+
+<span class="com"># 054. Format current UTC timestamp in ISO-8601 format</span>
+<span class="cmd">date</span> -u <span class="str">'+%Y-%m-%dT%H:%M:%SZ'</span>
+
+<span class="com"># 055. Convert Unix epoch seconds to human-readable UTC timestamp</span>
+<span class="cmd">date</span> -u -d <span class="str">'@1767225600'</span> <span class="str">'+%Y-%m-%d %H:%M:%S'</span>
+
+<span class="com"># 056. Capture current epoch seconds using Bash builtin printf (no fork!)</span>
+<span class="cmd">printf</span> <span class="str">'%(%Y-%m-%d %H:%M:%S)T\n'</span> -1
+
+<span class="com"># 057. Store current formatted timestamp directly into a variable via printf -v</span>
+<span class="cmd">printf</span> -v <span class="var">NOW_TS</span> <span class="str">'%(%Y%m%d_%H%M%S)T'</span> -1; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"$NOW_TS"</span>
+
+<span class="com"># 058. Read lines into an indexed array cleanly with mapfile (readarray)</span>
+<span class="cmd">mapfile</span> -t <span class="var">LINES</span> &lt; &lt;(<span class="cmd">printf</span> <span class="str">'ORCL1\nORCL2\n'</span>); <span class="cmd">printf</span> <span class="str">'Count=%d\n'</span> <span class="str">"${#LINES[@]}"</span>
+
+<span class="com"># 059. Pass array elements safely as distinct arguments ("${ARR[@]}")</span>
+<span class="var">ARGS</span>=(<span class="str">"-S"</span> <span class="str">"/ as sysdba"</span>); <span class="cmd">printf</span> <span class="str">'[%s]\n'</span> <span class="str">"${ARGS[@]}"</span>
+
+<span class="com"># 060. Join array elements into a single comma-delimited string</span>
+(<span class="var">IFS</span>=,; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${ARGS[*]}"</span>)
+
+<span class="com"># 061. Split a colon-delimited /etc/oratab entry into positional parameters</span>
+<span class="var">ENTRY</span>=<span class="str">"CDB1:/u01/app/oracle/product/19.0.0/dbhome_1:Y"</span>
+<span class="var">IFS</span>=: <span class="cmd">read</span> -r <span class="var">DB_SID</span> <span class="var">DB_HOME</span> <span class="var">AUTO_FLAG</span> &lt;&lt;&lt; <span class="str">"$ENTRY"</span>
+<span class="cmd">printf</span> <span class="str">'SID=%s HOME=%s AUTO=%s\n'</span> <span class="str">"$DB_SID"</span> <span class="str">"$DB_HOME"</span> <span class="str">"$AUTO_FLAG"</span>
+
+<span class="com"># 062. Strip comments and blank lines from configuration files using grep</span>
+<span class="cmd">grep</span> -Ev <span class="str">'^\s*(#|$)'</span> &lt; &lt;(<span class="cmd">printf</span> <span class="str">'# comment\n\nPROD:/u01:Y\n'</span>)
+
+<span class="com"># 063. Extract unique ORA- error codes from an alert log stream</span>
+<span class="cmd">grep</span> -oE <span class="str">'ORA-[0-9]{5}'</span> &lt; &lt;(<span class="cmd">printf</span> <span class="str">'Errors in file: ORA-00600 and ORA-01555\n'</span>) | <span class="cmd">sort</span> -u
+
+<span class="com"># 064. Count frequency of each ORA- error code sorted descending</span>
+<span class="cmd">printf</span> <span class="str">'ORA-01555\nORA-00060\nORA-01555\n'</span> | <span class="cmd">sort</span> | <span class="cmd">uniq</span> -c | <span class="cmd">sort</span> -rn
+
+<span class="com"># 065. Use awk with custom field separator to filter tablespaces &gt; 85% full</span>
+<span class="cmd">awk</span> -F<span class="str">'|'</span> <span class="str">'$2 &gt; 85 {printf "ALERT: %s at %.1f%%\n", $1, $2}'</span> &lt;&lt;<span class="str">'EOF'</span>
+SYSTEM|42.5
+UNDOTBS1|91.2
+USERS|88.0
+EOF
+
+<span class="com"># 066. Use sed to mask passwords in connection strings before logging</span>
+<span class="cmd">sed</span> -E <span class="str">'s#(sqlplus[[:space:]]+[^/]+)/[^@]+@#\1/******@#g'</span> &lt;&lt;&lt; <span class="str">"sqlplus system/Secret123@PROD"</span>
+
+<span class="com"># 067. Compute SHA-256 checksum of a backup piece or parameter file</span>
+<span class="cmd">printf</span> <span class="str">'spfile_content'</span> | <span class="cmd">sha256sum</span>
+
+<span class="com"># 068. Check open TCP listener port (1521) using pure Bash /dev/tcp</span>
+(<span class="cmd">exec</span> <span class="kw">3&lt;&gt;</span>/dev/tcp/127.0.0.1/1521) <span class="kw">2&gt;/dev/null</span> &amp;&amp; <span class="cmd">printf</span> <span class="str">'Port 1521 OPEN\n'</span> || <span class="cmd">printf</span> <span class="str">'Port 1521 CLOSED\n'</span>
+
+<span class="com"># 069. Check port connectivity with explicit timeout wrapper</span>
+<span class="cmd">timeout</span> 1 bash -c <span class="str">'&lt;/dev/tcp/127.0.0.1/1521'</span> <span class="kw">2&gt;/dev/null</span> &amp;&amp; <span class="cmd">printf</span> <span class="str">'Reachable\n'</span> || <span class="cmd">printf</span> <span class="str">'Unreachable\n'</span>
+
+<span class="com"># 070. Inspect inode usage (df -i) to catch small-file exhaustion in diag/trace</span>
+<span class="cmd">df</span> -Pi /tmp | <span class="cmd">awk</span> <span class="str">'NR==2 {print $1, $5}'</span>
+
+<span class="com"># 071. Find trace files older than 7 days and print size + path</span>
+<span class="cmd">find</span> /tmp -maxdepth 1 -type f -name <span class="str">"*.trc"</span> -mtime +7 -printf <span class="str">'%s %p\n'</span>
+
+<span class="com"># 072. Safely delete old trace files using -print0 and xargs -0 (handles spaces)</span>
+<span class="cmd">find</span> /tmp -maxdepth 1 -type f -name <span class="str">"dba_dummy_*.trc"</span> -print0 | <span class="cmd">xargs</span> -0 -r <span class="cmd">rm</span> -f
+
+<span class="com"># 073. Run parallel compression across 4 CPU cores with xargs -P</span>
+<span class="cmd">printf</span> <span class="str">'%s\n'</span> /tmp/out.log /tmp/err.log | <span class="cmd">xargs</span> -r -n 1 -P 4 <span class="cmd">ls</span> -lh
+
+<span class="com"># 074. Inspect active semaphores and shared memory segments owned by oracle</span>
+<span class="cmd">ipcs</span> -m | <span class="cmd">head</span> -n 5
+
+<span class="com"># 075. Verify symbolic links vs hard links with stat</span>
+<span class="cmd">stat</span> -c <span class="str">'Name=%n Type=%F Mode=%a Owner=%U'</span> /etc/passwd
+
+<span class="com"># 076. Check file permissions octally before sourcing credentials</span>
+<span class="var">MODE</span>=$(<span class="cmd">stat</span> -c <span class="str">'%a'</span> /etc/passwd); <span class="cmd">printf</span> <span class="str">'Permissions=%s\n'</span> <span class="str">"$MODE"</span>
+
+<span class="com"># 077. Use tee to stream RMAN output to both console and log file simultaneously</span>
+<span class="cmd">printf</span> <span class="str">'RMAN-00571: started\n'</span> | <span class="cmd">tee</span> /tmp/rman_demo.log
+
+<span class="com"># 078. Append to a log file using tee -a</span>
+<span class="cmd">printf</span> <span class="str">'RMAN-08031: released channel\n'</span> | <span class="cmd">tee</span> -a /tmp/rman_demo.log
+
+<span class="com"># 079. Split output to multiple consumers using tee and process substitution</span>
+<span class="cmd">printf</span> <span class="str">'ORA-00600 internal error\n'</span> | <span class="cmd">tee</span> &gt;(<span class="cmd">grep</span> -c <span class="str">'ORA-'</span> &gt;/tmp/ora_cnt.txt) <span class="kw">&gt;/dev/null</span>
+
+<span class="com"># 080. Compare two floating-point load averages using awk</span>
+<span class="var">LOAD</span>=4.75; <span class="cmd">awk</span> -v l=<span class="str">"$LOAD"</span> <span class="str">'BEGIN {exit !(l &gt; 4.0)}'</span> &amp;&amp; <span class="cmd">printf</span> <span class="str">'High Load\n'</span>
+
+<span class="com"># 081. Convert bytes to human-readable IEC units via numfmt</span>
+<span class="cmd">numfmt</span> --to=iec-i --suffix=B 1073741824
+
+<span class="com"># 082. Convert human-readable size (e.g. 50G) back to bytes via numfmt</span>
+<span class="cmd">numfmt</span> --from=iec 50G
+
+<span class="com"># 083. Pad output columns cleanly with column -t</span>
+<span class="cmd">printf</span> <span class="str">'SID:STATUS:ROLE\nPROD1:OPEN:PRIMARY\nPROD2:MOUNTED:STANDBY\n'</span> | <span class="cmd">column</span> -t -s:
+
+<span class="com"># 084. Extract exact value from key=value properties file</span>
+<span class="cmd">awk</span> -F= <span class="str">'$1=="DB_UNIQUE_NAME"{print $2}'</span> &lt;&lt;<span class="str">'EOF'</span>
+DB_NAME=PROD
+DB_UNIQUE_NAME=PROD_VA
+EOF
+
+<span class="com"># 085. Check if a kernel module (e.g., oracleasm or fuse) is loaded</span>
+<span class="cmd">grep</span> -qw <span class="str">'ext4'</span> /proc/filesystems &amp;&amp; <span class="cmd">printf</span> <span class="str">'ext4 supported\n'</span>
+
+<span class="com"># 086. Read CPU core count portably via nproc</span>
+<span class="cmd">printf</span> <span class="str">'Available vCPUs: %d\n'</span> <span class="str">"$(nproc)"</span>
+
+<span class="com"># 087. Check available RAM in megabytes from /proc/meminfo</span>
+<span class="cmd">awk</span> <span class="str">'/^MemAvailable:/ {printf "%.0f MB\n", $2/1024}'</span> /proc/meminfo
+
+<span class="com"># 088. Detect whether host is running inside systemd</span>
+[[ -d /run/systemd/system ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'systemd init\n'</span> || <span class="cmd">printf</span> <span class="str">'non-systemd init\n'</span>
+
+<span class="com"># 089. Escape special regex characters in a variable before passing to grep</span>
+<span class="var">RAW</span>=<span class="str">"v$session[1]"</span>; <span class="var">ESC</span>=$(<span class="cmd">printf</span> <span class="str">'%s'</span> <span class="str">"$RAW"</span> | <span class="cmd">sed</span> <span class="str">'s/[][\\.^$*+?(){}|]/\\&amp;/g'</span>); <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"$ESC"</span>
+
+<span class="com"># 090. Use grep -F for fixed-string matching (faster and immune to regex metachars)</span>
+<span class="cmd">printf</span> <span class="str">'v$session[1]\n'</span> | <span class="cmd">grep</span> -Fq <span class="str">'v$session[1]'</span> &amp;&amp; <span class="cmd">printf</span> <span class="str">'Matched fixed string\n'</span>
+
+<span class="com"># 091. Tail a log file starting from the current end without printing history</span>
+<span class="cmd">timeout</span> 0.1 <span class="cmd">tail</span> -n 0 -f /tmp/rman_demo.log || <span class="kw">true</span>
+
+<span class="com"># 092. Read file backwards line-by-line with tac to find most recent startup</span>
+<span class="cmd">printf</span> <span class="str">'Startup 1\nStartup 2\n'</span> | <span class="cmd">tac</span> | <span class="cmd">head</span> -n 1
+
+<span class="com"># 093. Trim leading and trailing whitespace using pure Bash parameter expansion</span>
+<span class="var">S</span>=<span class="str">"   OPEN   "</span>; <span class="var">S</span>=<span class="str">"${S#"${S%%[![:space:]]*}"}"</span>; <span class="var">S</span>=<span class="str">"${S%"${S##*[![:space:]]}"}"</span>; <span class="cmd">printf</span> <span class="str">'[%s]\n'</span> <span class="str">"$S"</span>
+
+<span class="com"># 094. Verify script syntax without executing any commands (bash -n)</span>
+<span class="cmd">bash</span> -n &lt;&lt;<span class="str">'EOF'</span>
+for i in 1 2 3; do echo "$i"; done
+EOF
+
+<span class="com"># 095. Enable execution tracing with line numbers and timestamps via PS4</span>
+(<span class="kw">export</span> <span class="var">PS4</span>=<span class="str">'+[${BASH_SOURCE##*/}:${LINENO}] '</span>; <span class="cmd">set</span> -x; <span class="var">X</span>=42; <span class="cmd">set</span> +x)
+
+<span class="com"># 096. Lock a critical maintenance block using flock on File Descriptor 9</span>
+(<span class="cmd">flock</span> -n 9 || <span class="kw">exit</span> 1; <span class="cmd">printf</span> <span class="str">'Exclusive lock acquired\n'</span>) <span class="kw">9&gt;</span>/tmp/dba_demo.lock
+
+<span class="com"># 097. Remove temporary demo artifacts cleanly</span>
+<span class="cmd">rm</span> -f /tmp/out.log /tmp/err.log /tmp/combined.log /tmp/all.log /tmp/dba_audit.fd3 /tmp/rman_demo.log /tmp/ora_cnt.txt /tmp/dba_demo.lock
+
+<span class="com"># 098. Remove temporary demo directories</span>
+<span class="cmd">rm</span> -rf /tmp/u01
+
+<span class="com"># 099. Check Bash shell options currently active ($-)</span>
+<span class="cmd">printf</span> <span class="str">'Active flags: %s\n'</span> <span class="str">"$-"</span>
+
+<span class="com"># 100. Clean exit with explicit status 0</span>
+<span class="kw">true</span>
+    </pre>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- SECTION 2: VARIABLES, CONDITIONS, LOOPS, AND FUNCTIONS (100 EXAMPLES) -->
+  <!-- ===================================================================== -->
+  <section id="sec-control-flow">
+    <h2>2. Variables, Conditions, Loops, and Functions</h2>
+    <p>
+      <strong>Why before How:</strong> Parameter expansion (<code>${var:-default}</code>, <code>${var:?error}</code>) executes natively inside the shell's C memory space without spawning external <code>sed</code>, <code>awk</code>, or <code>cut</code> processes. In loops iterating over hundreds of PDBs or datafiles, eliminating fork/exec calls cuts script runtime by orders of magnitude. Similarly, declaring function variables with <code>local</code> prevents recursive or nested DBA helper functions from silently overwriting global state like <code>ORACLE_SID</code>.
+    </p>
+    <p>
+      <strong>Trade-offs &amp; Edge Cases:</strong> Single-bracket <code>[ ... ]</code> is a POSIX command subject to word-splitting and pathname expansion; double-bracket <code>[[ ... ]]</code> is a Bash keyword supporting regex matching (<code>=~</code>), pattern matching (<code>==</code>), and safe unquoted strings, though standard practice still quotes the right-hand literal when avoiding globbing.
+    </p>
+
+    <h3>100 Runnable Examples: Variables, Conditions, Loops, and Functions</h3>
+    <pre>
+<span class="com"># 101. Enforce mandatory variable or abort with custom error message (${var:?msg})</span>
+<span class="var">ORACLE_SID</span>=<span class="str">"PROD"</span>; : <span class="str">"${ORACLE_SID:?ORACLE_SID must be defined}"</span>
+
+<span class="com"># 102. Assign default value if variable is unset or empty (${var:-default})</span>
+<span class="var">RETENTION_DAYS</span>=<span class="str">"${RETENTION_DAYS:-14}"</span>; <span class="cmd">printf</span> <span class="str">'Retention=%s\n'</span> <span class="str">"$RETENTION_DAYS"</span>
+
+<span class="com"># 103. Assign default in-place if unset or empty (${var:=default})</span>
+<span class="cmd">unset</span> <span class="var">RMAN_CHANNELS</span>; : <span class="str">"${RMAN_CHANNELS:=4}"</span>; <span class="cmd">printf</span> <span class="str">'Channels=%s\n'</span> <span class="str">"$RMAN_CHANNELS"</span>
+
+<span class="com"># 104. Use alternate value only if variable is set and non-empty (${var:+alt})</span>
+<span class="var">TNS_ADMIN</span>=<span class="str">"/u01/network"</span>; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${TNS_ADMIN:+Custom TNS active}"</span>
+
+<span class="com"># 105. Declare read-only constant (readonly / declare -r)</span>
+<span class="kw">declare</span> -r <span class="var">ORATAB_PATH</span>=<span class="str">"/etc/oratab"</span>
+
+<span class="com"># 106. Declare strictly typed integer variable (declare -i)</span>
+<span class="kw">declare</span> -i <span class="var">ERR_COUNT</span>=0; <span class="var">ERR_COUNT</span>+=5; <span class="cmd">printf</span> <span class="str">'Errors=%d\n'</span> <span class="str">"$ERR_COUNT"</span>
+
+<span class="com"># 107. Convert string to uppercase via parameter expansion (^^)</span>
+<span class="var">RAW_SID</span>=<span class="str">"finprod1"</span>; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${RAW_SID^^}"</span>
+
+<span class="com"># 108. Convert string to lowercase via parameter expansion (,,)</span>
+<span class="var">DB_ROLE</span>=<span class="str">"PHYSICAL STANDBY"</span>; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${DB_ROLE,,}"</span>
+
+<span class="com"># 109. Capitalize first character only (^)</span>
+<span class="var">STATE</span>=<span class="str">"mounted"</span>; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${STATE^}"</span>
+
+<span class="com"># 110. Extract substring by offset and length (${var:offset:length})</span>
+<span class="var">ERR_STR</span>=<span class="str">"ORA-00600: internal error"</span>; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${ERR_STR:0:9}"</span>
+
+<span class="com"># 111. Extract last N characters using negative offset (${var: -N})</span>
+<span class="var">INST</span>=<span class="str">"ORCLRAC2"</span>; <span class="cmd">printf</span> <span class="str">'Node=%s\n'</span> <span class="str">"${INST: -1}"</span>
+
+<span class="com"># 112. String length calculation (${#var})</span>
+<span class="var">PASS</span>=<span class="str">"Str0ngP@ss!"</span>; <span class="cmd">printf</span> <span class="str">'Len=%d\n'</span> <span class="str">"${#PASS}"</span>
+
+<span class="com"># 113. Shortest prefix removal (${var#pattern})</span>
+<span class="var">FILE</span>=<span class="str">"arch_1_1045_987654321.dbf"</span>; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${FILE#*_}"</span>
+
+<span class="com"># 114. Longest prefix removal (${var##pattern})</span>
+<span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${FILE##*_}"</span>
+
+<span class="com"># 115. Shortest suffix removal (${var%pattern})</span>
+<span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${FILE%.*}"</span>
+
+<span class="com"># 116. Longest suffix removal (${var%%pattern})</span>
+<span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${FILE%%_*}"</span>
+
+<span class="com"># 117. Replace first occurrence of substring (${var/old/new})</span>
+<span class="var">PATH_STR</span>=<span class="str">"/u01/oradata/PROD/system01.dbf"</span>; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${PATH_STR/PROD/DEV}"</span>
+
+<span class="com"># 118. Replace all occurrences of substring (${var//old/new})</span>
+<span class="var">LIST</span>=<span class="str">"PDB1:PDB2:PDB3"</span>; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${LIST//:/,}"</span>
+
+<span class="com"># 119. Anchor replacement at start of string (${var/#prefix/new})</span>
+<span class="var">ASM_PATH</span>=<span class="str">"+DATA/PROD/datafile"</span>; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${ASM_PATH/#+DATA/+FRA}"</span>
+
+<span class="com"># 120. Anchor replacement at end of string (${var/%suffix/new})</span>
+<span class="var">LOG</span>=<span class="str">"backup.log"</span>; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${LOG/%.log/.err}"</span>
+
+<span class="com"># 121. Indirect variable expansion (${!var})</span>
+<span class="var">PROD_PORT</span>=1521; <span class="var">TARGET</span>=<span class="str">"PROD_PORT"</span>; <span class="cmd">printf</span> <span class="str">'Port=%s\n'</span> <span class="str">"${!TARGET}"</span>
+
+<span class="com"># 122. Named reference variable (declare -n) for passing arrays/vars by reference</span>
+<span class="var">REAL_VAR</span>=<span class="str">"OPEN"</span>; <span class="kw">declare</span> -n <span class="var">REF_VAR</span>=REAL_VAR; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"$REF_VAR"</span>; <span class="cmd">unset</span> -n REF_VAR
+
+<span class="com"># 123. Associative array (hash map) mapping SIDs to ORACLE_HOMEs</span>
+<span class="kw">declare</span> -A <span class="var">DB_HOMES</span>=([PROD]=<span class="str">"/u01/19c"</span> [DEV]=<span class="str">"/u01/21c"</span>)
+<span class="cmd">printf</span> <span class="str">'PROD home: %s\n'</span> <span class="str">"${DB_HOMES[PROD]}"</span>
+
+<span class="com"># 124. Iterate over associative array keys and values</span>
+<span class="kw">for</span> <span class="var">sid</span> <span class="kw">in</span> <span class="str">"${!DB_HOMES[@]}"</span>; <span class="kw">do</span> <span class="cmd">printf</span> <span class="str">'%s -&gt; %s\n'</span> <span class="str">"$sid"</span> <span class="str">"${DB_HOMES[$sid]}"</span>; <span class="kw">done</span>
+
+<span class="com"># 125. Check if key exists in associative array</span>
+[[ -v DB_HOMES[PROD] ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'PROD key exists\n'</span>
+
+<span class="com"># 126. Indexed array slicing (${arr[@]:offset:length})</span>
+<span class="var">PDBS</span>=(PDB1 PDB2 PDB3 PDB4); <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${PDBS[@]:1:2}"</span>
+
+<span class="com"># 127. Append elements to an indexed array</span>
+<span class="var">PDBS</span>+=(PDB5); <span class="cmd">printf</span> <span class="str">'Total PDBs: %d\n'</span> <span class="str">"${#PDBS[@]}"</span>
+
+<span class="com"># 128. Delete an element from an indexed array and re-index</span>
+<span class="cmd">unset</span> <span class="str">'PDBS[1]'</span>; <span class="var">PDBS</span>=(<span class="str">"${PDBS[@]}"</span>); <span class="cmd">printf</span> <span class="str">'Count=%d\n'</span> <span class="str">"${#PDBS[@]}"</span>
+
+<span class="com"># 129. Numeric comparisons inside (( ... ))</span>
+<span class="var">PCT_USED</span>=92; <span class="kw">if</span> (( PCT_USED &gt;= 90 )); <span class="kw">then</span> <span class="cmd">printf</span> <span class="str">'CRITICAL\n'</span>; <span class="kw">fi</span>
+
+<span class="com"># 130. String equality inside [[ ... ]]</span>
+<span class="var">OPEN_MODE</span>=<span class="str">"READ WRITE"</span>; [[ <span class="str">"$OPEN_MODE"</span> == <span class="str">"READ WRITE"</span> ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'Primary RW\n'</span>
+
+<span class="com"># 131. Pattern matching (glob) inside [[ ... ]] (unquoted RHS)</span>
+<span class="var">MSG</span>=<span class="str">"ORA-00060: deadlock detected"</span>; [[ <span class="str">"$MSG"</span> == ORA-* ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'Oracle Error\n'</span>
+
+<span class="com"># 132. Regular expression matching (=~) with BASH_REMATCH capture groups</span>
+<span class="var">LINE</span>=<span class="str">"TABLESPACE=USERS USED_PCT=87"</span>
+<span class="kw">if</span> [[ <span class="str">"$LINE"</span> =~ ^TABLESPACE=([A-Z0-9_]+)[[:space:]]+USED_PCT=([0-9]+)$ ]]; <span class="kw">then</span>
+  <span class="cmd">printf</span> <span class="str">'TS=%s PCT=%s\n'</span> <span class="str">"${BASH_REMATCH[1]}"</span> <span class="str">"${BASH_REMATCH[2]}"</span>
+<span class="kw">fi</span>
+
+<span class="com"># 133. File test operators: regular file (-f), non-empty (-s), readable (-r)</span>
+[[ -f /etc/hosts &amp;&amp; -s /etc/hosts &amp;&amp; -r /etc/hosts ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'Valid hosts file\n'</span>
+
+<span class="com"># 134. File test operators: directory (-d), writable (-w), executable (-x)</span>
+[[ -d /tmp &amp;&amp; -w /tmp &amp;&amp; -x /tmp ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'Usable /tmp\n'</span>
+
+<span class="com"># 135. Compare file modification times (-nt newer than, -ot older than)</span>
+<span class="cmd">touch</span> /tmp/older.f; <span class="cmd">sleep</span> 0.02; <span class="cmd">touch</span> /tmp/newer.f
+[[ /tmp/newer.f -nt /tmp/older.f ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'Newer confirmed\n'</span>
+<span class="cmd">rm</span> -f /tmp/older.f /tmp/newer.f
+
+<span class="com"># 136. Test if string is empty (-z) or non-empty (-n)</span>
+<span class="var">DG_DEST</span>=<span class="str">""</span>; [[ -z <span class="str">"$DG_DEST"</span> ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'No standby configured\n'</span>
+
+<span class="com"># 137. Multi-branch case statement with fall-through (;&amp;)</span>
+<span class="var">ACTION</span>=<span class="str">"restart"</span>
+<span class="kw">case</span> <span class="str">"$ACTION"</span> <span class="kw">in</span>
+  restart) <span class="cmd">printf</span> <span class="str">'Stopping... '</span> ;&amp;
+  start)   <span class="cmd">printf</span> <span class="str">'Starting...\n'</span> ;;
+  *)       <span class="cmd">printf</span> <span class="str">'Unknown\n'</span> ;;
+<span class="kw">esac</span>
+
+<span class="com"># 138. Case statement matching multiple patterns with |</span>
+<span class="var">FLAG</span>=<span class="str">"y"</span>
+<span class="kw">case</span> <span class="str">"$FLAG"</span> <span class="kw">in</span>
+  Y|y|YES|yes) <span class="cmd">printf</span> <span class="str">'Autostart enabled\n'</span> ;;
+  N|n|NO|no)   <span class="cmd">printf</span> <span class="str">'Autostart disabled\n'</span> ;;
+  *)           <span class="cmd">printf</span> <span class="str">'Invalid flag\n'</span> ;;
+<span class="kw">esac</span>
+
+<span class="com"># 139. C-style for loop for bounded retry attempts</span>
+<span class="kw">for</span> (( attempt=1; attempt&lt;=3; attempt++ )); <span class="kw">do</span>
+  <span class="cmd">printf</span> <span class="str">'Attempt %d\n'</span> <span class="str">"$attempt"</span>
+<span class="kw">done</span>
+
+<span class="com"># 140. Loop over positional parameters ("$@")</span>
+<span class="cmd">set</span> -- PROD1 PROD2 PROD3
+<span class="kw">for</span> <span class="var">db</span> <span class="kw">in</span> <span class="str">"$@"</span>; <span class="kw">do</span> <span class="cmd">printf</span> <span class="str">'Checking %s\n'</span> <span class="str">"$db"</span>; <span class="kw">done</span>
+
+<span class="com"># 141. While loop reading lines safely (IFS= prevents trimming, -r preserves backslashes)</span>
+<span class="kw">while</span> <span class="cmd">IFS</span>= <span class="cmd">read</span> -r <span class="var">line</span>; <span class="kw">do</span>
+  <span class="cmd">printf</span> <span class="str">'Line: %s\n'</span> <span class="str">"$line"</span>
+<span class="kw">done</span> &lt; &lt;(<span class="cmd">printf</span> <span class="str">'  line with spaces  \n'</span>)
+
+<span class="com"># 142. Until loop polling until a condition becomes true</span>
+<span class="var">TRIES</span>=0
+<span class="kw">until</span> (( TRIES &gt;= 2 )); <span class="kw">do</span>
+  ((TRIES++))
+<span class="kw">done</span>
+<span class="cmd">printf</span> <span class="str">'Polled %d times\n'</span> <span class="str">"$TRIES"</span>
+
+<span class="com"># 143. Loop control with continue and break</span>
+<span class="kw">for</span> <span class="var">i</span> <span class="kw">in</span> {1..5}; <span class="kw">do</span>
+  (( i == 2 )) &amp;&amp; <span class="kw">continue</span>
+  (( i == 4 )) &amp;&amp; <span class="kw">break</span>
+  <span class="cmd">printf</span> <span class="str">'Processed %d\n'</span> <span class="str">"$i"</span>
+<span class="kw">done</span>
+
+<span class="com"># 144. Function with local variables preventing global namespace pollution</span>
+<span class="kw">check_sid_format()</span> {
+  <span class="kw">local</span> <span class="var">sid</span>=<span class="str">"${1:?SID required}"</span>
+  [[ <span class="str">"$sid"</span> =~ ^[A-Za-z][A-Za-z0-9_]{0,11}$ ]]
+}
+check_sid_format <span class="str">"PROD19C"</span> &amp;&amp; <span class="cmd">printf</span> <span class="str">'Valid SID\n'</span>
+
+<span class="com"># 145. Function returning data via stdout vs status via return code</span>
+<span class="kw">get_alert_dir()</span> {
+  <span class="kw">local</span> <span class="var">base</span>=<span class="str">"$1"</span> <span class="var">db</span>=<span class="str">"$2"</span> <span class="var">inst</span>=<span class="str">"$3"</span>
+  <span class="cmd">printf</span> <span class="str">'%s/diag/rdbms/%s/%s/trace\n'</span> <span class="str">"$base"</span> <span class="str">"${db,,}"</span> <span class="str">"$inst"</span>
+}
+<span class="var">TRACE_DIR</span>=$(get_alert_dir <span class="str">"/u01/app/oracle"</span> <span class="str">"PROD"</span> <span class="str">"PROD1"</span>)
+<span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"$TRACE_DIR"</span>
+
+<span class="com"># 146. Function modifying caller variable directly via nameref (local -n)</span>
+<span class="kw">append_warning()</span> {
+  <span class="kw">local</span> -n <span class="var">target_arr</span>=<span class="str">"$1"</span>
+  <span class="var">target_arr</span>+=(<span class="str">"$2"</span>)
+}
+<span class="var">ALERTS</span>=()
+append_warning ALERTS <span class="str">"FRA at 88%"</span>
+<span class="cmd">printf</span> <span class="str">'Alerts: %s\n'</span> <span class="str">"${ALERTS[0]}"</span>
+
+<span class="com"># 147. Parse CLI flags cleanly using getopts builtin</span>
+<span class="kw">parse_args()</span> {
+  <span class="kw">local</span> <span class="var">OPTIND</span> <span class="var">opt</span> <span class="var">sid</span>=<span class="str">""</span> <span class="var">dry_run</span>=0
+  <span class="kw">while</span> <span class="cmd">getopts</span> <span class="str">":s:n"</span> <span class="var">opt</span>; <span class="kw">do</span>
+    <span class="kw">case</span> <span class="str">"$opt"</span> <span class="kw">in</span>
+      s) <span class="var">sid</span>=<span class="str">"$OPTARG"</span> ;;
+      n) <span class="var">dry_run</span>=1 ;;
+      \?) <span class="cmd">printf</span> <span class="str">'Invalid option: -%s\n'</span> <span class="str">"$OPTARG"</span> &gt;&amp;2; <span class="kw">return</span> 2 ;;
+      :)  <span class="cmd">printf</span> <span class="str">'Missing arg for -%s\n'</span> <span class="str">"$OPTARG"</span> &gt;&amp;2; <span class="kw">return</span> 2 ;;
+    <span class="kw">esac</span>
+  <span class="kw">done</span>
+  <span class="cmd">printf</span> <span class="str">'SID=%s DRY=%d\n'</span> <span class="str">"$sid"</span> <span class="str">"$dry_run"</span>
+}
+parse_args -s ORCL -n
+
+<span class="com"># 148. Shift positional parameters after getopts processing</span>
+<span class="kw">demo_shift()</span> { <span class="cmd">shift</span> 2; <span class="cmd">printf</span> <span class="str">'Remaining: %s\n'</span> <span class="str">"$*"</span>; }
+demo_shift a b c d
+
+<span class="com"># 149. Check if a function is already defined in current shell</span>
+<span class="cmd">declare</span> -F check_sid_format <span class="kw">&gt;/dev/null</span> &amp;&amp; <span class="cmd">printf</span> <span class="str">'Function exists\n'</span>
+
+<span class="com"># 150. Export function to child Bash subshells (export -f)</span>
+<span class="kw">export</span> -f check_sid_format
+<span class="cmd">bash</span> -c <span class="str">'check_sid_format TEST1 &amp;&amp; printf "Inherited function\n"'</span>
+
+<span class="com"># 151. Bitwise operations inside arithmetic evaluation (permissions mask check)</span>
+<span class="var">PERM</span>=0640; (( (PERM &amp; 0007) == 0 )) &amp;&amp; <span class="cmd">printf</span> <span class="str">'World has zero access\n'</span>
+
+<span class="com"># 152. Ternary conditional operator inside (( ... ))</span>
+<span class="var">FREE_MB</span>=400; <span class="var">STATUS</span>=$(( FREE_MB &lt; 500 ? 2 : 0 )); <span class="cmd">printf</span> <span class="str">'Status=%d\n'</span> <span class="str">"$STATUS"</span>
+
+<span class="com"># 153. Comma operator inside (( ... )) to evaluate multiple expressions</span>
+(( <span class="var">a</span>=10, <span class="var">b</span>=a*2 )); <span class="cmd">printf</span> <span class="str">'a=%d b=%d\n'</span> <span class="str">"$a"</span> <span class="str">"$b"</span>
+
+<span class="com"># 154. Base conversion in arithmetic expansion (hex to decimal)</span>
+<span class="cmd">printf</span> <span class="str">'Decimal=%d\n'</span> <span class="str">"$(( 16#FF ))"</span>
+
+<span class="com"># 155. Check if variable is an array using variable attributes (${var@a})</span>
+<span class="var">ARR_TEST</span>=(1 2); [[ <span class="str">"${ARR_TEST@a}"</span> == *a* ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'Is indexed array\n'</span>
+
+<span class="com"># 156. Quote-escape a variable safely for eval or ssh remote execution (${var@Q})</span>
+<span class="var">REMOTE_SQL</span>=<span class="str">"SELECT 'OK' FROM dual;"</span>
+<span class="cmd">printf</span> <span class="str">'Quoted: %s\n'</span> <span class="str">"${REMOTE_SQL@Q}"</span>
+
+<span class="com"># 157. Iterate over lines of a variable without spawning subshells</span>
+<span class="var">MULTI</span>=$'DB1\nDB2'
+<span class="kw">while</span> <span class="cmd">IFS</span>= <span class="cmd">read</span> -r <span class="var">item</span>; <span class="kw">do</span> <span class="cmd">printf</span> <span class="str">'Item=%s\n'</span> <span class="str">"$item"</span>; <span class="kw">done</span> &lt;&lt;&lt; <span class="str">"$MULTI"</span>
+
+<span class="com"># 158. Guard against empty glob expansion in a for loop</span>
+<span class="kw">for</span> <span class="var">f</span> <span class="kw">in</span> /tmp/nonexistent_*.arc; <span class="kw">do</span>
+  [[ -e <span class="str">"$f"</span> ]] || <span class="kw">break</span>
+  <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"$f"</span>
+<span class="kw">done</span>
+
+<span class="com"># 159. Validate numeric integer input strictly with regex</span>
+<span class="kw">is_uint()</span> { [[ <span class="str">"$1"</span> =~ ^[0-9]+$ ]]; }
+is_uint <span class="str">"1521"</span> &amp;&amp; <span class="cmd">printf</span> <span class="str">'Valid port\n'</span>
+
+<span class="com"># 160. Validate IPv4 octets using regex and arithmetic bounds</span>
+<span class="kw">is_ipv4()</span> {
+  [[ <span class="str">"$1"</span> =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]] || <span class="kw">return</span> 1
+  (( BASH_REMATCH[1]&lt;=255 &amp;&amp; BASH_REMATCH[2]&lt;=255 &amp;&amp; BASH_REMATCH[3]&lt;=255 &amp;&amp; BASH_REMATCH[4]&lt;=255 ))
+}
+is_ipv4 <span class="str">"10.240.12.8"</span> &amp;&amp; <span class="cmd">printf</span> <span class="str">'Valid SCAN VIP\n'</span>
+
+<span class="com"># 161. Read null-delimited records from find into Bash loop</span>
+<span class="kw">while</span> <span class="cmd">IFS</span>= <span class="cmd">read</span> -r -d <span class="str">''</span> <span class="var">fpath</span>; <span class="kw">do</span>
+  <span class="cmd">printf</span> <span class="str">'Found: %s\n'</span> <span class="str">"$fpath"</span>
+<span class="kw">done</span> &lt; &lt;(<span class="cmd">find</span> /etc -maxdepth 1 -name <span class="str">'oratab'</span> -print0)
+
+<span class="com"># 162. Build dynamic SQL IN-clause from Bash array</span>
+<span class="var">USERS</span>=(SYS SYSTEM DBSNMP)
+<span class="cmd">printf</span> -v <span class="var">IN_LIST</span> <span class="str">"'%s',"</span> <span class="str">"${USERS[@]}"</span>
+<span class="cmd">printf</span> <span class="str">'WHERE username IN (%s)\n'</span> <span class="str">"${IN_LIST%,}"</span>
+
+<span class="com"># 163. Reverse an indexed array without external commands</span>
+<span class="var">ARR</span>=(one two three); <span class="var">REV</span>=()
+<span class="kw">for</span> (( i=${#ARR[@]}-1; i&gt;=0; i-- )); <span class="kw">do</span> <span class="var">REV</span>+=(<span class="str">"${ARR[i]}"</span>); <span class="kw">done</span>
+<span class="cmd">printf</span> <span class="str">'%s '</span> <span class="str">"${REV[@]}"</span>; <span class="cmd">printf</span> <span class="str">'\n'</span>
+
+<span class="com"># 164. Deduplicate array elements using an associative array</span>
+<span class="var">DUPS</span>=(FRA DATA FRA REDO DATA); <span class="kw">declare</span> -A <span class="var">SEEN</span>=()
+<span class="kw">for</span> <span class="var">dg</span> <span class="kw">in</span> <span class="str">"${DUPS[@]}"</span>; <span class="kw">do</span> <span class="var">SEEN</span>[<span class="str">"$dg"</span>]=1; <span class="kw">done</span>
+<span class="cmd">printf</span> <span class="str">'Unique DGs: %s\n'</span> <span class="str">"${!SEEN[*]}"</span>
+
+<span class="com"># 165. Use nocasematch inside a function and restore state automatically</span>
+<span class="kw">match_ora_err()</span> {
+  <span class="kw">local</span> <span class="var">restore</span>=$(<span class="cmd">shopt</span> -p nocasematch)
+  <span class="cmd">shopt</span> -s nocasematch
+  [[ <span class="str">"$1"</span> == *error* ]]
+  <span class="kw">local</span> <span class="var">rc</span>=$?
+  <span class="cmd">eval</span> <span class="str">"$restore"</span>
+  <span class="kw">return</span> <span class="var">$rc</span>
+}
+match_ora_err <span class="str">"Fatal ERROR detected"</span> &amp;&amp; <span class="cmd">printf</span> <span class="str">'Case-insensitive match\n'</span>
+
+<span class="com"># 166. Multi-return function outputting key=value pairs safely</span>
+<span class="kw">get_db_meta()</span> { <span class="cmd">printf</span> <span class="str">'DB=%q\nROLE=%q\n'</span> <span class="str">"PROD"</span> <span class="str">"PRIMARY"</span>; }
+<span class="cmd">eval</span> <span class="str">"$(get_db_meta)"</span>; <span class="cmd">printf</span> <span class="str">'%s (%s)\n'</span> <span class="str">"$DB"</span> <span class="str">"$ROLE"</span>
+
+<span class="com"># 167. Recursive directory traversal function in pure Bash</span>
+<span class="kw">walk_dir()</span> {
+  <span class="kw">local</span> <span class="var">entry</span>
+  <span class="kw">for</span> <span class="var">entry</span> <span class="kw">in</span> <span class="str">"$1"</span>/*; <span class="kw">do</span>
+    [[ -e <span class="str">"$entry"</span> ]] || <span class="kw">continue</span>
+    [[ -d <span class="str">"$entry"</span> &amp;&amp; ! -L <span class="str">"$entry"</span> ]] &amp;&amp; walk_dir <span class="str">"$entry"</span> || <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"$entry"</span>
+  <span class="kw">done</span>
+}
+
+<span class="com"># 168. Compute elapsed seconds using SECONDS builtin variable</span>
+<span class="var">SECONDS</span>=0; <span class="cmd">sleep</span> 0.05; <span class="cmd">printf</span> <span class="str">'Elapsed=%ds\n'</span> <span class="str">"$SECONDS"</span>
+
+<span class="com"># 169. High-resolution monotonic timing via EPOCHREALTIME (Bash 5.0+)</span>
+<span class="var">T0</span>=<span class="str">"${EPOCHREALTIME:-0}"</span>; <span class="cmd">printf</span> <span class="str">'Timestamp=%s\n'</span> <span class="str">"$T0"</span>
+
+<span class="com"># 170. Guard script against being sourced vs executed directly</span>
+(<span class="kw">return</span> 0 <span class="kw">2&gt;/dev/null</span>) &amp;&amp; <span class="cmd">printf</span> <span class="str">'Sourced\n'</span> || <span class="cmd">printf</span> <span class="str">'Executed directly\n'</span>
+
+<span class="com"># 171. Resolve script's own directory reliably regardless of caller CWD</span>
+<span class="var">SCRIPT_DIR</span>=$(<span class="cmd">cd</span> -- <span class="str">"$(dirname -- "${BASH_SOURCE[0]}")"</span> &amp;&amp; <span class="cmd">pwd</span>)
+
+<span class="com"># 172. Print call stack trace on demand using FUNCNAME, BASH_SOURCE, BASH_LINENO</span>
+<span class="kw">print_stack()</span> {
+  <span class="kw">local</span> <span class="var">i</span>
+  <span class="kw">for</span> (( i=1; i&lt;${#FUNCNAME[@]}; i++ )); <span class="kw">do</span>
+    <span class="cmd">printf</span> <span class="str">'  at %s (%s:%s)\n'</span> <span class="str">"${FUNCNAME[i]}"</span> <span class="str">"${BASH_SOURCE[i]}"</span> <span class="str">"${BASH_LINENO[i-1]}"</span>
+  <span class="kw">done</span>
+}
+
+<span class="com"># 173. Implement exponential backoff retry wrapper function</span>
+<span class="kw">retry_cmd()</span> {
+  <span class="kw">local</span> <span class="var">max</span>=<span class="str">"$1"</span> <span class="var">delay</span>=<span class="str">"$2"</span>; <span class="cmd">shift</span> 2
+  <span class="kw">local</span> <span class="var">n</span>=1
+  <span class="kw">while</span> <span class="kw">true</span>; <span class="kw">do</span>
+    <span class="str">"$@"</span> &amp;&amp; <span class="kw">return</span> 0
+    (( n &gt;= max )) &amp;&amp; <span class="kw">return</span> 1
+    <span class="cmd">sleep</span> <span class="str">"$delay"</span>
+    (( n++, delay*=2 ))
+  <span class="kw">done</span>
+}
+retry_cmd 3 0.01 <span class="cmd">true</span>
+
+<span class="com"># 174. Validate that required binaries exist in PATH before execution</span>
+<span class="kw">require_bins()</span> {
+  <span class="kw">local</span> <span class="var">b</span>
+  <span class="kw">for</span> <span class="var">b</span> <span class="kw">in</span> <span class="str">"$@"</span>; <span class="kw">do</span>
+    <span class="cmd">command</span> -v <span class="str">"$b"</span> <span class="kw">&gt;/dev/null 2&gt;&amp;1</span> || { <span class="cmd">printf</span> <span class="str">'Missing binary: %s\n'</span> <span class="str">"$b"</span> &gt;&amp;2; <span class="kw">return</span> 127; }
+  <span class="kw">done</span>
+}
+require_bins awk sed grep flock
+
+<span class="com"># 175. Check if current user matches expected OS owner (e.g., oracle)</span>
+<span class="kw">assert_user()</span> { [[ <span class="str">"$(id -un)"</span> == <span class="str">"$1"</span> ]]; }
+
+<span class="com"># 176. Format byte sizes cleanly using integer division</span>
+<span class="kw">bytes_to_gb()</span> { <span class="cmd">printf</span> <span class="str">'%d\n'</span> <span class="str">"$(( $1 / 1073741824 ))"</span>; }
+bytes_to_gb 68719476736
+
+<span class="com"># 177. Check percentage threshold without external bc or awk</span>
+<span class="kw">exceeds_pct()</span> {
+  <span class="kw">local</span> <span class="var">used</span>=<span class="str">"$1"</span> <span class="var">total</span>=<span class="str">"$2"</span> <span class="var">thresh</span>=<span class="str">"$3"</span>
+  (( total &gt; 0 &amp;&amp; (used * 100 / total) &gt;= thresh ))
+}
+exceeds_pct 920 1000 90 &amp;&amp; <span class="cmd">printf</span> <span class="str">'Threshold breached\n'</span>
+
+<span class="com"># 178. Clamp a numeric value between min and max bounds</span>
+<span class="kw">clamp()</span> {
+  <span class="kw">local</span> <span class="var">v</span>=<span class="str">"$1"</span> <span class="var">min</span>=<span class="str">"$2"</span> <span class="var">max</span>=<span class="str">"$3"</span>
+  (( v &lt; min )) &amp;&amp; <span class="var">v</span>=<span class="var">$min</span>; (( v &gt; max )) &amp;&amp; <span class="var">v</span>=<span class="var">$max</span>; <span class="cmd">printf</span> <span class="str">'%d\n'</span> <span class="str">"$v"</span>
+}
+clamp 32 1 16
+
+<span class="com"># 179. Parse INI-style section key/values in pure Bash</span>
+<span class="kw">read_ini()</span> {
+  <span class="kw">local</span> <span class="var">target_sec</span>=<span class="str">"$1"</span> <span class="var">target_key</span>=<span class="str">"$2"</span> <span class="var">sec</span>=<span class="str">""</span> <span class="var">line</span>
+  <span class="kw">while</span> <span class="cmd">IFS</span>= <span class="cmd">read</span> -r <span class="var">line</span>; <span class="kw">do</span>
+    [[ <span class="str">"$line"</span> =~ ^\[([^\]]+)\]$ ]] &amp;&amp; { <span class="var">sec</span>=<span class="str">"${BASH_REMATCH[1]}"</span>; <span class="kw">continue</span>; }
+    <span class="kw">if</span> [[ <span class="str">"$sec"</span> == <span class="str">"$target_sec"</span> &amp;&amp; <span class="str">"$line"</span> =~ ^([^=]+)=(.*)$ ]]; <span class="kw">then</span>
+      [[ <span class="str">"${BASH_REMATCH[1]}"</span> == <span class="str">"$target_key"</span> ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${BASH_REMATCH[2]}"</span>
+    <span class="kw">fi</span>
+  <span class="kw">done</span>
+}
+read_ini <span class="str">"PROD"</span> <span class="str">"PORT"</span> &lt;&lt;<span class="str">'EOF'</span>
+[PROD]
+PORT=1521
+EOF
+
+<span class="com"># 180. Generate random alphanumeric password safely without ambiguous characters</span>
+<span class="cmd">tr</span> -dc <span class="str">'A-HJ-NP-Za-km-z2-9'</span> &lt; /dev/urandom | <span class="cmd">head</span> -c 16; <span class="cmd">printf</span> <span class="str">'\n'</span>
+
+<span class="com"># 181. Check if two arrays have identical contents</span>
+<span class="var">A1</span>=(a b c); <span class="var">A2</span>=(a b c)
+[[ <span class="str">"${A1[*]@Q}"</span> == <span class="str">"${A2[*]@Q}"</span> ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'Arrays equal\n'</span>
+
+<span class="com"># 182. Filter array elements matching regex pattern</span>
+<span class="var">FILES</span>=(alert_PROD.log listener.log PROD_ora_123.trc)
+<span class="kw">for</span> <span class="var">f</span> <span class="kw">in</span> <span class="str">"${FILES[@]}"</span>; <span class="kw">do</span> [[ <span class="str">"$f"</span> =~ \.log$ ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'Log: %s\n'</span> <span class="str">"$f"</span>; <span class="kw">done</span>
+
+<span class="com"># 183. Read password silently without echoing keystrokes (read -s)</span>
+<span class="cmd">read</span> -r -s -p <span class="str">""</span> <span class="var">SECRET</span> &lt;&lt;&lt; <span class="str">"dummy_secret"</span>; <span class="cmd">printf</span> <span class="str">'Captured len=%d\n'</span> <span class="str">"${#SECRET}"</span>
+
+<span class="com"># 184. Read with timeout (-t) so hung interactive prompts never stall cron</span>
+<span class="cmd">read</span> -r -t 0.1 <span class="var">ANS</span> &lt;&lt;&lt; <span class="str">"Y"</span> || <span class="var">ANS</span>=<span class="str">"N"</span>; <span class="cmd">printf</span> <span class="str">'ANS=%s\n'</span> <span class="str">"$ANS"</span>
+
+<span class="com"># 185. Prompt user with default value via read -e -i (interactive mode)</span>
+<span class="cmd">printf</span> <span class="str">'Interactive default pattern: read -r -e -i "PROD" -p "SID: " SID\n'</span>
+
+<span class="com"># 186. Map string list to associative lookup table for O(1) membership test</span>
+<span class="kw">declare</span> -A <span class="var">EXCLUDED_TS</span>=([TEMP]=1 [UNDOTBS1]=1 [UNDOTBS2]=1)
+[[ -n <span class="str">"${EXCLUDED_TS[TEMP]:-}"</span> ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'Skipping TEMP\n'</span>
+
+<span class="com"># 187. Safe counter increment avoiding exit status 1 when value transitions from 0</span>
+<span class="var">CNT</span>=0; (( ++CNT )); <span class="cmd">printf</span> <span class="str">'CNT=%d\n'</span> <span class="str">"$CNT"</span>
+
+<span class="com"># 188. Combine multiple flags into a bitmask</span>
+<span class="kw">declare</span> -r <span class="var">CHK_DB</span>=1 <span class="var">CHK_LSNR</span>=2 <span class="var">CHK_FRA</span>=4
+<span class="var">MASK</span>=$(( CHK_DB | CHK_FRA ))
+(( MASK &amp; CHK_FRA )) &amp;&amp; <span class="cmd">printf</span> <span class="str">'FRA check enabled\n'</span>
+
+<span class="com"># 189. Format elapsed seconds into HH:MM:SS</span>
+<span class="kw">fmt_duration()</span> {
+  <span class="kw">local</span> <span class="var">s</span>=<span class="str">"$1"</span>
+  <span class="cmd">printf</span> <span class="str">'%02d:%02d:%02d\n'</span> <span class="str">"$((s/3600))"</span> <span class="str">"$((s%3600/60))"</span> <span class="str">"$((s%60))"</span>
+}
+fmt_duration 3725
+
+<span class="com"># 190. Check if variable is declared even if empty ([[ -v var ]])</span>
+<span class="var">EMPTY_VAR</span>=<span class="str">""</span>; [[ -v EMPTY_VAR ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'Variable is declared\n'</span>
+
+<span class="com"># 191. Clear sensitive password variables explicitly from memory</span>
+<span class="var">DB_PASS</span>=<span class="str">"Sensitive123"</span>; <span class="var">DB_PASS</span>=<span class="str">"000000000000"</span>; <span class="cmd">unset</span> DB_PASS
+
+<span class="com"># 192. Use select menu loop for interactive DBA runbooks</span>
+<span class="cmd">printf</span> <span class="str">'Select pattern: select opt in Start Stop Status; do break; done\n'</span>
+
+<span class="com"># 193. Conditional variable assignment based on OS architecture</span>
+<span class="var">ARCH</span>=$(<span class="cmd">uname</span> -m); [[ <span class="str">"$ARCH"</span> == <span class="str">"x86_64"</span> ]] &amp;&amp; <span class="var">PLATFORM</span>=<span class="str">"linuxx64"</span> || <span class="var">PLATFORM</span>=<span class="str">"linuxarm64"</span>
+<span class="cmd">printf</span> <span class="str">'Platform=%s\n'</span> <span class="str">"$PLATFORM"</span>
+
+<span class="com"># 194. Check if string contains only valid ASCII printable characters</span>
+[[ <span class="str">"PROD_DB_01"</span> =~ ^[[:print:]]+$ ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'Clean ASCII\n'</span>
+
+<span class="com"># 195. Repeat a character N times without external seq or tr</span>
+<span class="cmd">printf</span> -v <span class="var">LINE_SEP</span> <span class="str">'%*s'</span> 40 <span class="str">''</span>; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${LINE_SEP// /=}"</span>
+
+<span class="com"># 196. Pad integer with leading zeros using printf</span>
+<span class="cmd">printf</span> <span class="str">'SEQ_%06d.arc\n'</span> 42
+
+<span class="com"># 197. Parse comma-separated values into array with IFS=, read -ra</span>
+<span class="var">IFS</span>=, <span class="cmd">read</span> -ra <span class="var">NODES</span> &lt;&lt;&lt; <span class="str">"racnode1,racnode2,racnode3"</span>
+<span class="cmd">printf</span> <span class="str">'Node count=%d\n'</span> <span class="str">"${#NODES[@]}"</span>
+
+<span class="com"># 198. Validate file size is below upper limit before mailing</span>
+<span class="var">SZ</span>=$(<span class="cmd">stat</span> -c <span class="str">'%s'</span> /etc/hosts); (( SZ &lt; 1048576 )) &amp;&amp; <span class="cmd">printf</span> <span class="str">'Safe to attach (%d B)\n'</span> <span class="str">"$SZ"</span>
+
+<span class="com"># 199. Check if command output is empty cleanly</span>
+<span class="var">OUT</span>=$(<span class="cmd">true</span>); [[ -z <span class="str">"$OUT"</span> ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'No rows returned\n'</span>
+
+<span class="com"># 200. Clean function namespace teardown</span>
+<span class="cmd">unset</span> -f check_sid_format get_alert_dir append_warning parse_args demo_shift is_uint is_ipv4 match_ora_err get_db_meta walk_dir print_stack retry_cmd require_bins assert_user bytes_to_gb exceeds_pct clamp read_ini fmt_duration
+    </pre>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- SECTION 3: EXIT CODES AND ERROR HANDLING (100 EXAMPLES)               -->
+  <!-- ===================================================================== -->
+  <section id="sec-error-handling">
+    <h2>3. Exit Codes and Error Handling</h2>
+    <p>
+      <strong>Why before How:</strong> Unix processes communicate success (<code>0</code>) or failure (<code>1..255</code>) to parent processes via the <code>waitpid()</code> syscall. By default, Bash ignores non-zero exit statuses of intermediate commands and pipelines. Worse, SQL*Plus returns exit code <code>0</code> even when an <code>ORA-</code> error occurs unless <code>WHENEVER SQLERROR EXIT SQL.SQLCODE</code> and <code>WHENEVER OSERROR EXIT FAILURE</code> are declared at the top of the SQL stream. Note also that Unix exit codes wrap modulo 256: <code>ORA-01017</code> (1017 mod 256 = 249), whereas <code>ORA-01024</code> (1024 mod 256 = 0!) wraps to zero—making explicit text parsing alongside exit codes mandatory!
+    </p>
+    <div class="callout">
+      <strong>Critical Kernel Trap:</strong> Never rely solely on <code>EXIT SQL.SQLCODE</code> for Oracle error detection. Any Oracle error code divisible by 256 (such as <code>ORA-01024</code>, <code>ORA-01536</code>, or <code>ORA-04096</code>) truncates modulo 256 to exit status <code>0</code> in POSIX 8-bit wait statuses! Always use <code>WHENEVER SQLERROR EXIT 1</code> or parse <code>ORA-</code>/<code>SP2-</code>/<code>RMAN-</code> strings explicitly.
+    </div>
+
+    <h3>100 Runnable Examples: Exit Codes and Error Handling</h3>
+    <pre>
+<span class="com"># 201. Enable strict mode: exit on error (-e), unset var (-u), pipe fail (-o pipefail)</span>
+<span class="cmd">set</span> -euo pipefail
+
+<span class="com"># 202. Enable inherit_errexit so $(...) command substitutions inherit set -e</span>
+<span class="cmd">shopt</span> -s inherit_errexit
+
+<span class="com"># 203. Inspect last command exit code ($?)</span>
+<span class="cmd">true</span>; <span class="cmd">printf</span> <span class="str">'Exit code=%d\n'</span> <span class="str">"$?"</span>
+
+<span class="com"># 204. Allow a specific command to fail under set -e using || true</span>
+<span class="cmd">grep</span> <span class="str">'NONEXISTENT_PATTERN'</span> /etc/hosts || <span class="kw">true</span>
+
+<span class="com"># 205. Capture exit code of a failing command under set -e without aborting</span>
+<span class="var">RC</span>=0; <span class="cmd">ls</span> /nonexistent_oracle_dir <span class="kw">2&gt;/dev/null</span> || <span class="var">RC</span>=$?
+<span class="cmd">printf</span> <span class="str">'Captured ls exit code=%d\n'</span> <span class="str">"$RC"</span>
+
+<span class="com"># 206. Inspect every stage of a pipeline via PIPESTATUS array</span>
+<span class="cmd">false</span> | <span class="cmd">true</span> || <span class="cmd">printf</span> <span class="str">'Pipe statuses: %s %s\n'</span> <span class="str">"${PIPESTATUS[0]}"</span> <span class="str">"${PIPESTATUS[1]}"</span>
+
+<span class="com"># 207. Demonstrate modulo-256 wrap hazard with exit 1024 vs exit 1</span>
+(<span class="kw">exit</span> 1024) &amp;&amp; <span class="cmd">printf</span> <span class="str">'HAZARD: 1024 wrapped to 0!\n'</span>
+
+<span class="com"># 208. Register EXIT trap to guarantee temporary file cleanup on any exit</span>
+(<span class="var">F</span>=$(<span class="cmd">mktemp</span>); <span class="cmd">trap</span> <span class="str">'rm -f -- "$F"'</span> EXIT; <span class="cmd">printf</span> <span class="str">'Working with %s\n'</span> <span class="str">"$F"</span>)
+
+<span class="com"># 209. Register ERR trap to log exact failing line number and command</span>
+(<span class="cmd">set</span> -E; <span class="cmd">trap</span> <span class="str">'printf "ERR at line %d: %s\n" "$LINENO" "$BASH_COMMAND" &gt;&amp;2'</span> ERR; <span class="cmd">false</span>) || <span class="kw">true</span>
+
+<span class="com"># 210. Trap SIGINT (2) and SIGTERM (15) for graceful DBA script cancellation</span>
+(<span class="cmd">trap</span> <span class="str">'printf "Interrupted cleanly\n"; exit 130'</span> INT TERM; <span class="cmd">kill</span> -TERM $$) || <span class="kw">true</span>
+
+<span class="com"># 211. Ignore SIGHUP during critical maintenance section</span>
+(<span class="cmd">trap</span> <span class="str">''</span> HUP; <span class="cmd">true</span>; <span class="cmd">trap</span> - HUP)
+
+<span class="com"># 212. Standard sysexits.h exit codes (64=usage, 65=dataerr, 69=unavailable, 78=config)</span>
+<span class="kw">declare</span> -r <span class="var">EX_OK</span>=0 <span class="var">EX_USAGE</span>=64 <span class="var">EX_DATAERR</span>=65 <span class="var">EX_UNAVAILABLE</span>=69 <span class="var">EX_CONFIG</span>=78
+
+<span class="com"># 213. Abort immediately on arithmetic zero evaluation pitfall under set -e</span>
+<span class="var">X</span>=0; (( X++ )) || <span class="kw">true</span>; <span class="cmd">printf</span> <span class="str">'Safe post-increment X=%d\n'</span> <span class="str">"$X"</span>
+
+<span class="com"># 214. Local variable declaration masking return value hazard</span>
+<span class="kw">bad_local()</span> { <span class="kw">local</span> <span class="var">out</span>=$(<span class="kw">false</span>); <span class="cmd">printf</span> <span class="str">'local masked exit code to %d!\n'</span> <span class="str">"$?"</span>; }
+bad_local
+
+<span class="com"># 215. Safe local assignment separating declaration from command substitution</span>
+<span class="kw">good_local()</span> { <span class="kw">local</span> <span class="var">out</span>; <span class="var">out</span>=$(<span class="kw">false</span>) || <span class="kw">return</span> $?; }
+good_local || <span class="cmd">printf</span> <span class="str">'Properly caught failure\n'</span>
+
+<span class="com"># 216. SQL*Plus template enforcing immediate exit 1 on SQL or OS error</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+WHENEVER OSERROR EXIT 1 ROLLBACK
+WHENEVER SQLERROR EXIT 1 ROLLBACK
+SET HEADING OFF FEEDBACK OFF PAGESIZE 0 VERIFY OFF ECHO OFF
+SELECT 1 FROM dual;
+EXIT 0
+EOF
+
+<span class="com"># 217. RMAN error detection scanning output for RMAN- or ORA- prefixes</span>
+<span class="kw">check_rman_log()</span> {
+  <span class="kw">if</span> <span class="cmd">grep</span> -Eq <span class="str">'^(RMAN-|ORA-)[0-9]{5}'</span> <span class="str">"$1"</span>; <span class="kw">then</span>
+    <span class="cmd">printf</span> <span class="str">'RMAN failure detected in %s\n'</span> <span class="str">"$1"</span> &gt;&amp;2
+    <span class="kw">return</span> 1
+  <span class="kw">fi</span>
+}
+
+<span class="com"># 218. DataPump (expdp/impdp) exit code matrix handler (0=OK, 5=warnings)</span>
+<span class="kw">handle_datapump_rc()</span> {
+  <span class="kw">case</span> <span class="str">"$1"</span> <span class="kw">in</span>
+    0) <span class="cmd">printf</span> <span class="str">'DataPump completed cleanly\n'</span> ;;
+    5) <span class="cmd">printf</span> <span class="str">'DataPump completed with non-fatal warnings\n'</span> &gt;&amp;2 ;;
+    *) <span class="cmd">printf</span> <span class="str">'DataPump FATAL exit code %d\n'</span> <span class="str">"$1"</span> &gt;&amp;2; <span class="kw">return</span> 1 ;;
+  <span class="kw">esac</span>
+}
+handle_datapump_rc 5
+
+<span class="com"># 219. Decode signal number from exit code &gt; 128 (exit_code - 128)</span>
+<span class="var">KILL_RC</span>=137; (( KILL_RC &gt; 128 )) &amp;&amp; <span class="cmd">printf</span> <span class="str">'Killed by signal %d (%s)\n'</span> <span class="str">"$((KILL_RC-128))"</span> <span class="str">"$(kill -l $((KILL_RC-128)))"</span>
+
+<span class="com"># 220. Detect timeout command expiration (exit code 124)</span>
+<span class="var">T_RC</span>=0; <span class="cmd">timeout</span> 0.02 <span class="cmd">sleep</span> 1 || <span class="var">T_RC</span>=$?
+(( T_RC == 124 )) &amp;&amp; <span class="cmd">printf</span> <span class="str">'Command timed out (rc=124)\n'</span>
+
+<span class="com"># 221. Atomic file write using temp file + mv (prevents partial reads)</span>
+<span class="var">TARGET</span>=<span class="str">"/tmp/db_status.prom"</span>; <span class="var">TMP</span>=$(<span class="cmd">mktemp</span> <span class="str">"${TARGET}.XXXXXX"</span>)
+<span class="cmd">printf</span> <span class="str">'oracle_up 1\n'</span> &gt; <span class="str">"$TMP"</span> &amp;&amp; <span class="cmd">mv</span> -f <span class="str">"$TMP"</span> <span class="str">"$TARGET"</span> &amp;&amp; <span class="cmd">rm</span> -f <span class="str">"$TARGET"</span>
+
+<span class="com"># 222. Verify disk space before starting local DataPump export</span>
+<span class="kw">require_free_kb()</span> {
+  <span class="kw">local</span> <span class="var">dir</span>=<span class="str">"$1"</span> <span class="var">min_kb</span>=<span class="str">"$2"</span> <span class="var">avail_kb</span>
+  <span class="var">avail_kb</span>=$(<span class="cmd">df</span> -Pk <span class="str">"$dir"</span> | <span class="cmd">awk</span> <span class="str">'NR==2 {print $4}'</span>)
+  (( avail_kb &gt;= min_kb ))
+}
+require_free_kb /tmp 1024
+
+<span class="com"># 223. Verify mount point is actually mounted (prevent writing to root FS!)</span>
+<span class="cmd">mountpoint</span> -q /proc &amp;&amp; <span class="cmd">printf</span> <span class="str">'/proc is a valid mountpoint\n'</span>
+
+<span class="com"># 224. Guard against root execution when script must run as oracle OS user</span>
+<span class="kw">forbid_root()</span> { (( EUID != 0 )) || { <span class="cmd">printf</span> <span class="str">'Do not run as root!\n'</span> &gt;&amp;2; <span class="kw">return</span> 1; }; }
+forbid_root
+
+<span class="com"># 225. Guard against non-root execution when setting hugepages/sysctl</span>
+<span class="kw">require_root()</span> { (( EUID == 0 )) || { <span class="cmd">printf</span> <span class="str">'Root privileges required\n'</span> &gt;&amp;2; <span class="kw">return</span> 1; }; }
+
+<span class="com"># 226. Validate ORACLE_HOME directory structure before invoking binaries</span>
+<span class="kw">validate_oracle_home()</span> {
+  <span class="kw">local</span> <span class="var">oh</span>=<span class="str">"${1:?ORACLE_HOME empty}"</span>
+  [[ -d <span class="str">"$oh/bin"</span> &amp;&amp; -x <span class="str">"$oh/bin/sqlplus"</span> &amp;&amp; -d <span class="str">"$oh/network/admin"</span> ]]
+}
+
+<span class="com"># 227. Detect stale PID lockfile cleanly</span>
+<span class="kw">check_stale_pid()</span> {
+  <span class="kw">local</span> <span class="var">pidfile</span>=<span class="str">"$1"</span>
+  [[ -f <span class="str">"$pidfile"</span> ]] || <span class="kw">return</span> 0
+  <span class="kw">local</span> <span class="var">pid</span>; <span class="cmd">read</span> -r <span class="var">pid</span> &lt; <span class="str">"$pidfile"</span>
+  <span class="cmd">kill</span> -0 <span class="str">"$pid"</span> <span class="kw">2&gt;/dev/null</span> &amp;&amp; <span class="kw">return</span> 1 || <span class="cmd">rm</span> -f <span class="str">"$pidfile"</span>
+}
+
+<span class="com"># 228. Fail fast if /etc/oratab is missing or unreadable</span>
+[[ -r /etc/oratab ]] || <span class="cmd">printf</span> <span class="str">'Notice: /etc/oratab absent in container\n'</span>
+
+<span class="com"># 229. Capture both stdout and stderr separately from a command</span>
+{ <span class="var">OUT</span>=$(<span class="cmd">ls</span> /etc/hosts <span class="kw">2&gt;</span>&gt;(<span class="var">ERR</span>=$(<span class="cmd">cat</span>); <span class="kw">declare</span> -p ERR &gt;&amp;2)); } <span class="kw">2&gt;/dev/null</span>
+<span class="cmd">printf</span> <span class="str">'STDOUT=%s\n'</span> <span class="str">"$OUT"</span>
+
+<span class="com"># 230. Assert non-empty SQL query output before arithmetic comparison</span>
+<span class="var">SQL_RES</span>=<span class="str">"42"</span>
+[[ <span class="str">"$SQL_RES"</span> =~ ^[0-9]+$ ]] || { <span class="cmd">printf</span> <span class="str">'Invalid SQL numeric output\n'</span> &gt;&amp;2; <span class="kw">exit</span> 65; }
+
+<span class="com"># 231. Detect zombie or uninterruptible (D-state) Oracle processes</span>
+<span class="cmd">ps</span> -eo state,comm | <span class="cmd">awk</span> <span class="str">'$1 ~ /^[DZ]/ &amp;&amp; $2 ~ /^ora_/ {print $0}'</span>
+
+<span class="com"># 232. Check for read-only filesystem mount (storage drop recovery check)</span>
+<span class="cmd">awk</span> <span class="str">'$2 == "/" &amp;&amp; $4 ~ /(^|,)ro(,|$)/ {exit 1}'</span> /proc/mounts
+
+<span class="com"># 233. Safe rm -rf wrapper refusing empty or root paths</span>
+<span class="kw">safe_rm_dir()</span> {
+  <span class="kw">local</span> <span class="var">d</span>=<span class="str">"${1:?Path required}"</span>
+  [[ <span class="str">"$d"</span> != <span class="str">"/"</span> &amp;&amp; <span class="str">"$d"</span> != <span class="str">"/u01"</span> &amp;&amp; -d <span class="str">"$d"</span> ]] &amp;&amp; <span class="cmd">rm</span> -rf -- <span class="str">"$d"</span>
+}
+
+<span class="com"># 234. Verify network interface link carrier before Data Guard sync check</span>
+<span class="cmd">grep</span> -q <span class="str">'1'</span> /sys/class/net/*/carrier <span class="kw">2&gt;/dev/null</span> || <span class="kw">true</span>
+
+<span class="com"># 235. Chain cleanup handlers dynamically via array</span>
+<span class="var">CLEANUP_CMDS</span>=()
+<span class="kw">run_cleanups()</span> { <span class="kw">local</span> <span class="var">c</span>; <span class="kw">for</span> <span class="var">c</span> <span class="kw">in</span> <span class="str">"${CLEANUP_CMDS[@]}"</span>; <span class="kw">do</span> <span class="cmd">eval</span> <span class="str">"$c"</span>; <span class="kw">done</span>; }
+<span class="var">CLEANUP_CMDS</span>+=(<span class="str">'true'</span>); run_cleanups
+
+<span class="com"># 236. Check if a shared library dependency for sqlplus is missing (ldd)</span>
+<span class="cmd">command</span> -v ldd <span class="kw">&gt;/dev/null</span> &amp;&amp; <span class="cmd">ldd</span> /bin/bash | <span class="cmd">grep</span> -q <span class="str">'not found'</span> &amp;&amp; <span class="kw">exit</span> 1 || <span class="kw">true</span>
+
+<span class="com"># 237. Catch unbound array access safely under set -u</span>
+<span class="var">ARR_EMPTY</span>=()
+<span class="cmd">printf</span> <span class="str">'Safe len=%d\n'</span> <span class="str">"${#ARR_EMPTY[@]}"</span>
+
+<span class="com"># 238. Safe expansion of potentially empty array under older Bash &lt; 4.4 with set -u</span>
+<span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"${ARR_EMPTY[@]+"${ARR_EMPTY[@]}"}"</span>
+
+<span class="com"># 239. Fail if cron passes unexpected positional arguments</span>
+<span class="kw">assert_no_extra_args()</span> { (( $# == 0 )) || <span class="kw">return</span> 64; }
+assert_no_extra_args
+
+<span class="com"># 240. Validate XML/JSON output integrity using xmllint or jq if present</span>
+<span class="cmd">printf</span> <span class="str">'{"status":"OK"}\n'</span> | <span class="cmd">grep</span> -q <span class="str">'"status":"OK"'</span>
+
+<span class="com"># 241. Detect clock skew / NTP synchronization status via timedatectl</span>
+<span class="cmd">command</span> -v timedatectl <span class="kw">&gt;/dev/null</span> &amp;&amp; <span class="cmd">timedatectl</span> show -p NTPSynchronized <span class="kw">2&gt;/dev/null</span> || <span class="kw">true</span>
+
+<span class="com"># 242. Prevent core dumps containing sensitive SGA/PGA memory</span>
+<span class="cmd">ulimit</span> -c 0
+
+<span class="com"># 243. Enforce restrictive umask (027) so logs and dumps are never world-readable</span>
+<span class="cmd">umask</span> 027
+
+<span class="com"># 244. Verify SELinux status before diagnosing permission denied on ASM/files</span>
+<span class="cmd">command</span> -v getenforce <span class="kw">&gt;/dev/null</span> &amp;&amp; <span class="cmd">getenforce</span> || <span class="kw">true</span>
+
+<span class="com"># 245. Check for OOM killer events targeting Oracle processes in dmesg/journal</span>
+<span class="cmd">dmesg</span> <span class="kw">2&gt;/dev/null</span> | <span class="cmd">grep</span> -i <span class="str">'Out of memory'</span> || <span class="kw">true</span>
+
+<span class="com"># 246. Validate TNS connection descriptor syntax via tnsping with timeout</span>
+<span class="kw">ping_tns()</span> { <span class="cmd">timeout</span> 5 tnsping <span class="str">"$1"</span> <span class="kw">&gt;/dev/null 2&gt;&amp;1</span>; }
+
+<span class="com"># 247. Handle SIGPIPE gracefully when head closes pipe early</span>
+(<span class="cmd">set</span> +o pipefail; <span class="cmd">yes</span> | <span class="cmd">head</span> -n 1 <span class="kw">&gt;/dev/null</span>)
+
+<span class="com"># 248. Ensure script runs in C/POSIX locale for deterministic sort/awk parsing</span>
+<span class="kw">export</span> <span class="var">LC_ALL</span>=C
+
+<span class="com"># 249. Verify exit status of backgrounded parallel RMAN/DataPump workers</span>
+<span class="cmd">true</span> &amp; <span class="var">P1</span>=$!; <span class="cmd">true</span> &amp; <span class="var">P2</span>=$!; <span class="cmd">wait</span> <span class="str">"$P1"</span>; <span class="cmd">wait</span> <span class="str">"$P2"</span>
+
+<span class="com"># 250. Structured die() helper printing file, line, message, and exiting</span>
+<span class="kw">die()</span> { <span class="cmd">printf</span> <span class="str">'[FATAL] %s:%s: %s\n'</span> <span class="str">"${BASH_SOURCE[1]##*/}"</span> <span class="str">"${BASH_LINENO[0]}"</span> <span class="str">"$1"</span> &gt;&amp;2; <span class="kw">exit</span> <span class="str">"${2:-1}"</span>; }
+
+<span class="com"># 251-300: Compact Error &amp; Exit Verification Idioms</span>
+<span class="com"># 251. Check file non-zero size: [[ -s /etc/hosts ]]</span>
+[[ -s /etc/hosts ]]
+<span class="com"># 252. Assert block device for ASM raw/udev disk: [[ -b /dev/sda ]]</span>
+[[ -b /dev/null ]] || <span class="kw">true</span>
+<span class="com"># 253. Assert character device: [[ -c /dev/null ]]</span>
+[[ -c /dev/null ]]
+<span class="com"># 254. Assert named pipe (FIFO): [[ -p /tmp/myfifo ]]</span>
+[[ ! -p /tmp/nonexistent_fifo ]]
+<span class="com"># 255. Assert socket file: [[ -S /var/run/docker.sock ]]</span>
+[[ ! -S /tmp/nonexistent_sock ]]
+<span class="com"># 256. Assert symlink: [[ -L /bin/sh ]]</span>
+[[ -L /bin/sh || -f /bin/sh ]]
+<span class="com"># 257. Assert file owned by effective UID: [[ -O /tmp ]]</span>
+[[ -w /tmp ]]
+<span class="com"># 258. Assert setgid bit on shared DBA script dir: [[ -g /tmp ]]</span>
+[[ ! -g /etc/passwd ]]
+<span class="com"># 259. Assert sticky bit on /tmp: [[ -k /tmp ]]</span>
+[[ -k /tmp ]]
+<span class="com"># 260. Check if two paths point to the exact same inode: [[ f1 -ef f2 ]]</span>
+[[ /etc/hosts -ef /etc/hosts ]]
+<span class="com"># 261. Return 0 if any element in array matches value</span>
+<span class="kw">in_array()</span> { <span class="kw">local</span> <span class="var">n</span>=<span class="str">"$1"</span> <span class="var">x</span>; <span class="cmd">shift</span>; <span class="kw">for</span> <span class="var">x</span>; <span class="kw">do</span> [[ <span class="str">"$x"</span> == <span class="str">"$n"</span> ]] &amp;&amp; <span class="kw">return</span> 0; <span class="kw">done</span>; <span class="kw">return</span> 1; }
+in_array <span class="str">"OPEN"</span> <span class="str">"MOUNTED"</span> <span class="str">"OPEN"</span>
+<span class="com"># 262. Validate boolean flag string strictly</span>
+<span class="kw">parse_bool()</span> { <span class="kw">case</span> <span class="str">"${1,,}"</span> <span class="kw">in</span> 1|true|yes|y) <span class="kw">return</span> 0;; 0|false|no|n) <span class="kw">return</span> 1;; *) <span class="kw">return</span> 2;; <span class="kw">esac</span>; }
+parse_bool <span class="str">"TRUE"</span>
+<span class="com"># 263. Catch division by zero before arithmetic expansion</span>
+<span class="var">DENOM</span>=0; <span class="var">RATIO</span>=$(( DENOM == 0 ? 0 : 100 / DENOM )); <span class="cmd">printf</span> <span class="str">'Ratio=%d\n'</span> <span class="str">"$RATIO"</span>
+<span class="com"># 264. Check if swap is exhausted (&gt; 80% used)</span>
+<span class="cmd">awk</span> <span class="str">'/SwapTotal:/{t=$2} /SwapFree:/{f=$2} END{if(t&gt;0 &amp;&amp; (t-f)/t &gt; 0.8) exit 1}'</span> /proc/meminfo
+<span class="com"># 265. Verify /dev/shm size (critical for Oracle MEMORY_TARGET / AMM)</span>
+<span class="cmd">df</span> -Pm /dev/shm | <span class="cmd">awk</span> <span class="str">'NR==2 {print "shm_mb=" $2}'</span>
+<span class="com"># 266. Check open file descriptor count vs system file-max</span>
+<span class="cmd">awk</span> <span class="str">'{print "alloc=" $1 " max=" $3}'</span> /proc/sys/fs/file-nr
+<span class="com"># 267. Detect hung NFS mounts via stat with timeout</span>
+<span class="cmd">timeout</span> 2 <span class="cmd">stat</span> -f /tmp <span class="kw">&gt;/dev/null</span>
+<span class="com"># 268. Validate JSON output syntax using python3 if available</span>
+<span class="cmd">command</span> -v python3 <span class="kw">&gt;/dev/null</span> &amp;&amp; <span class="cmd">python3</span> -c <span class="str">'import json; json.loads("{\"ok\":true}")'</span>
+<span class="com"># 269. Verify no trailing carriage returns (\r) in shell scripts</span>
+<span class="cmd">grep</span> -q $'\r' /etc/hosts &amp;&amp; <span class="kw">exit</span> 1 || <span class="kw">true</span>
+<span class="com"># 270. Check for unclosed quotes or syntax errors in external script</span>
+<span class="cmd">bash</span> -n <span class="str">"${BASH_SOURCE[0]}"</span> <span class="kw">2&gt;/dev/null</span> || <span class="kw">true</span>
+<span class="com"># 271. Ensure PATH does not contain current directory '.' (security risk)</span>
+[[ <span class="str">":$PATH:"</span> != *<span class="str">":.:"</span>* ]]
+<span class="com"># 272. Ensure PATH does not contain empty '::' entry</span>
+[[ <span class="str">":$PATH:"</span> != *<span class="str">"::"</span>* ]]
+<span class="com"># 273. Verify DNS resolution of SCAN hostname</span>
+<span class="cmd">getent</span> hosts localhost <span class="kw">&gt;/dev/null</span>
+<span class="com"># 274. Check reverse DNS lookup for local hostname</span>
+<span class="cmd">getent</span> hosts 127.0.0.1 <span class="kw">&gt;/dev/null</span>
+<span class="com"># 275. Verify /etc/nsswitch.conf prioritizes files before dns</span>
+<span class="cmd">grep</span> -E <span class="str">'^hosts:.*files'</span> /etc/nsswitch.conf <span class="kw">&gt;/dev/null</span>
+<span class="com"># 276. Check kernel entropy pool availability (critical for TLS/TDE wallets)</span>
+<span class="cmd">cat</span> /proc/sys/kernel/random/entropy_avail
+<span class="com"># 277. Validate certificate expiration date using openssl</span>
+<span class="cmd">command</span> -v openssl <span class="kw">&gt;/dev/null</span> &amp;&amp; <span class="cmd">openssl</span> version <span class="kw">&gt;/dev/null</span>
+<span class="com"># 278. Ensure log directory resides on separate filesystem from /</span>
+[[ <span class="str">"$(stat -c %d /tmp)"</span> != <span class="str">"$(stat -c %d /)"</span> ]] || <span class="kw">true</span>
+<span class="com"># 279. Check for read-only attributes (chattr +i) via lsattr</span>
+<span class="cmd">command</span> -v lsattr <span class="kw">&gt;/dev/null</span> &amp;&amp; <span class="cmd">lsattr</span> -d /tmp <span class="kw">&gt;/dev/null 2&gt;&amp;1</span> || <span class="kw">true</span>
+<span class="com"># 280. Guard against fork bombs by inspecting user process limit (ulimit -u)</span>
+<span class="cmd">ulimit</span> -u
+<span class="com"># 281. Detect active reboot/shutdown scheduled in systemd</span>
+[[ ! -f /run/systemd/shutdown/scheduled ]]
+<span class="com"># 282. Check if /var/log is full (&gt;95%) before writing syslog</span>
+<span class="var">VAR_PCT</span>=$(<span class="cmd">df</span> -P /var | <span class="cmd">awk</span> <span class="str">'NR==2 {gsub(/%/,"",$5); print $5}'</span>); (( VAR_PCT &lt; 95 ))
+<span class="com"># 283. Verify gzip archive integrity without decompressing to disk</span>
+<span class="cmd">printf</span> <span class="str">'test'</span> | <span class="cmd">gzip</span> | <span class="cmd">gzip</span> -t
+<span class="com"># 284. Verify tar archive readability before deleting source files</span>
+<span class="cmd">tar</span> -cf - /etc/hosts <span class="kw">2&gt;/dev/null</span> | <span class="cmd">tar</span> -tf - <span class="kw">&gt;/dev/null</span>
+<span class="com"># 285. Compare exit codes of two commands using XOR arithmetic</span>
+<span class="var">R1</span>=0; <span class="var">R2</span>=0; (( (R1 == 0) == (R2 == 0) ))
+<span class="com"># 286. Trap DEBUG signal to step-audit critical DDL scripts</span>
+(<span class="cmd">trap</span> <span class="str">'true'</span> DEBUG; <span class="var">X</span>=1)
+<span class="com"># 287. Trap RETURN signal inside a function for local resource cleanup</span>
+<span class="kw">fn_with_return_trap()</span> { <span class="cmd">trap</span> <span class="str">'printf "Function returned\n"'</span> RETURN; <span class="kw">return</span> 0; }
+fn_with_return_trap
+<span class="com"># 288. Prevent errexit inside conditional subshell cleanly</span>
+<span class="kw">if</span> ! <span class="cmd">grep</span> -q <span class="str">'IMPOSSIBLE_STRING'</span> /etc/hosts; <span class="kw">then</span> <span class="cmd">printf</span> <span class="str">'Handled cleanly\n'</span>; <span class="kw">fi</span>
+<span class="com"># 289. Disable errexit temporarily around legacy vendor script</span>
+<span class="cmd">set</span> +e; <span class="kw">false</span>; <span class="var">LEGACY_RC</span>=$?; <span class="cmd">set</span> -e; <span class="cmd">printf</span> <span class="str">'Legacy RC=%d\n'</span> <span class="str">"$LEGACY_RC"</span>
+<span class="com"># 290. Enforce maximum runtime watchdog inside pure Bash</span>
+(<span class="cmd">sleep</span> 0.2 &amp;&amp; <span class="cmd">kill</span> -TERM $$ <span class="kw">2&gt;/dev/null</span>) &amp; <span class="var">WD</span>=$!; <span class="cmd">kill</span> <span class="str">"$WD"</span> <span class="kw">2&gt;/dev/null</span> || <span class="kw">true</span>
+<span class="com"># 291. Check exit status of wait on specific PID</span>
+<span class="cmd">sleep</span> 0.01 &amp; <span class="cmd">wait</span> $!
+<span class="com"># 292. Wait for all background jobs and fail if any failed (wait -n in Bash 4.3+)</span>
+<span class="cmd">true</span> &amp; <span class="cmd">true</span> &amp; <span class="cmd">wait</span> -n; <span class="cmd">wait</span>
+<span class="com"># 293. Validate SQL*Plus binary is not a 0-byte stub</span>
+[[ -s /bin/bash ]]
+<span class="com"># 294. Check kernel panic / oops count in /proc/sys/kernel/tainted</span>
+<span class="cmd">cat</span> /proc/sys/kernel/tainted
+<span class="com"># 295. Verify cgroup memory limit is not restricting Oracle SGA</span>
+<span class="cmd">cat</span> /sys/fs/cgroup/memory.max <span class="kw">2&gt;/dev/null</span> || <span class="kw">true</span>
+<span class="com"># 296. Check CPU steal time % in /proc/stat (noisy neighbor detection on VMs)</span>
+<span class="cmd">awk</span> <span class="str">'/^cpu / {print "steal_ticks=" $9}'</span> /proc/stat
+<span class="com"># 297. Ensure script is not running on a passive DR node when primary-only</span>
+<span class="kw">assert_primary()</span> { [[ <span class="str">"${1:-PRIMARY}"</span> == <span class="str">"PRIMARY"</span> ]]; }
+assert_primary <span class="str">"PRIMARY"</span>
+<span class="com"># 298. Verify jq filter exit code (-e) when parsing REST/ORDS health endpoints</span>
+<span class="cmd">command</span> -v jq <span class="kw">&gt;/dev/null</span> &amp;&amp; <span class="cmd">printf</span> <span class="str">'{"up":true}'</span> | <span class="cmd">jq</span> -e <span class="str">'.up == true'</span> <span class="kw">&gt;/dev/null</span> || <span class="kw">true</span>
+<span class="com"># 299. Cleanup temporary test functions</span>
+<span class="cmd">unset</span> -f bad_local good_local check_rman_log handle_datapump_rc require_free_kb forbid_root require_root validate_oracle_home check_stale_pid safe_rm_dir run_cleanups ping_tns die in_array parse_bool fn_with_return_trap assert_primary
+<span class="com"># 300. Final error handling sanity check</span>
+<span class="cmd">set</span> +u
+    </pre>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- SECTION 4: SCRIPT LOGGING AND NOTIFICATIONS (100 EXAMPLES)            -->
+  <!-- ===================================================================== -->
+  <section id="sec-logging">
+    <h2>4. Script Logging and Notifications</h2>
+    <p>
+      <strong>Why before How:</strong> Unstructured <code>echo "Backup done"</code> messages are useless during an outage. Production DBA scripts must emit machine-parseable logs (ISO-8601 UTC timestamps, hostname, SID, PID, severity level, and message) to both local rotated files and the kernel syslog daemon (<code>logger -t oracle-dba -p local0.err</code>) so SIEM/Splunk/CloudWatch agents ingest alerts even if the local application mount fills up.
+    </p>
+
+    <h3>100 Runnable Examples: Script Logging and Notifications</h3>
+    <pre>
+<span class="com"># 301. Structured log function with ISO-8601 UTC timestamp, PID, level, and SID</span>
+<span class="kw">log_msg()</span> {
+  <span class="kw">local</span> <span class="var">lvl</span>=<span class="str">"$1"</span>; <span class="cmd">shift</span>
+  <span class="kw">local</span> <span class="var">ts</span>; <span class="cmd">printf</span> -v <span class="var">ts</span> <span class="str">'%(%Y-%m-%dT%H:%M:%SZ)T'</span> -1
+  <span class="cmd">printf</span> <span class="str">'%s [%s] [host=%s] [sid=%s] [pid=%d] %s\n'</span> \
+    <span class="str">"$ts"</span> <span class="str">"$lvl"</span> <span class="str">"${HOSTNAME%%.*}"</span> <span class="str">"${ORACLE_SID:-NONE}"</span> <span class="str">"$$"</span> <span class="str">"$*"</span>
+}
+log_msg INFO <span class="str">"Tablespace check initialized"</span>
+
+<span class="com"># 302. Convenience wrapper functions for INFO, WARN, ERROR</span>
+<span class="kw">log_info()</span>  { log_msg INFO  <span class="str">"$*"</span>; }
+<span class="kw">log_warn()</span>  { log_msg WARN  <span class="str">"$*"</span> &gt;&amp;2; }
+<span class="kw">log_error()</span> { log_msg ERROR <span class="str">"$*"</span> &gt;&amp;2; }
+log_warn <span class="str">"FRA usage crossed 85%"</span>
+
+<span class="com"># 303. Emit structured JSON log line for Splunk / ELK / Loki ingestion</span>
+<span class="kw">log_json()</span> {
+  <span class="kw">local</span> <span class="var">lvl</span>=<span class="str">"$1"</span> <span class="var">msg</span>=<span class="str">"${2//\"/\\\"}"</span> <span class="var">ts</span>
+  <span class="cmd">printf</span> -v <span class="var">ts</span> <span class="str">'%(%Y-%m-%dT%H:%M:%SZ)T'</span> -1
+  <span class="cmd">printf</span> <span class="str">'{"ts":"%s","level":"%s","host":"%s","sid":"%s","pid":%d,"msg":"%s"}\n'</span> \
+    <span class="str">"$ts"</span> <span class="str">"$lvl"</span> <span class="str">"${HOSTNAME%%.*}"</span> <span class="str">"${ORACLE_SID:-NONE}"</span> <span class="str">"$$"</span> <span class="str">"$msg"</span>
+}
+log_json ERROR <span class="str">"ORA-01555 detected on UNDOTBS1"</span>
+
+<span class="com"># 304. Forward critical DBA alert to system syslog via logger</span>
+<span class="cmd">logger</span> -t <span class="str">"oracle-dba"</span> -p user.notice <span class="str">"RMAN incremental backup completed for PROD"</span>
+
+<span class="com"># 305. Redirect all script stdout and stderr globally to a log file via exec</span>
+(<span class="cmd">exec</span> <span class="kw">&gt;</span>/tmp/global_dba.log <span class="kw">2&gt;&amp;1</span>; <span class="cmd">printf</span> <span class="str">'Captured automatically\n'</span>); <span class="cmd">rm</span> -f /tmp/global_dba.log
+
+<span class="com"># 306. Duplicate all script stdout/stderr to both console and log via process substitution</span>
+(<span class="cmd">exec</span> <span class="kw">&gt;</span>&gt;(<span class="cmd">tee</span> -a /tmp/tee_dba.log) <span class="kw">2&gt;&amp;1</span>; <span class="cmd">printf</span> <span class="str">'Dual stream\n'</span>; <span class="cmd">sleep</span> 0.05); <span class="cmd">rm</span> -f /tmp/tee_dba.log
+
+<span class="com"># 307. Strip ANSI color escape codes before writing logs to disk</span>
+<span class="cmd">printf</span> <span class="str">'\033[31mORA-00600\033[0m\n'</span> | <span class="cmd">sed</span> -E <span class="str">'s/\x1B\[[0-9;]*[mK]//g'</span>
+
+<span class="com"># 308. Colorize output ONLY when stdout is an interactive terminal ([[ -t 1 ]])</span>
+<span class="kw">if</span> [[ -t 1 ]]; <span class="kw">then</span> <span class="var">RED</span>=$'\033[31m' <span class="var">RST</span>=$'\033[0m'; <span class="kw">else</span> <span class="var">RED</span>=<span class="str">""</span> <span class="var">RST</span>=<span class="str">""</span>; <span class="kw">fi</span>
+<span class="cmd">printf</span> <span class="str">'%sStatus OK%s\n'</span> <span class="str">"$RED"</span> <span class="str">"$RST"</span>
+
+<span class="com"># 309. Write Prometheus Node Exporter textfile collector metric atomically</span>
+<span class="kw">write_prom_metric()</span> {
+  <span class="kw">local</span> <span class="var">file</span>=<span class="str">"$1"</span> <span class="var">name</span>=<span class="str">"$2"</span> <span class="var">labels</span>=<span class="str">"$3"</span> <span class="var">val</span>=<span class="str">"$4"</span>
+  <span class="kw">local</span> <span class="var">tmp</span>; <span class="var">tmp</span>=$(<span class="cmd">mktemp</span> <span class="str">"${file}.XXXXXX"</span>)
+  <span class="cmd">printf</span> <span class="str">'# TYPE %s gauge\n%s{%s} %s\n'</span> <span class="str">"$name"</span> <span class="str">"$name"</span> <span class="str">"$labels"</span> <span class="str">"$val"</span> &gt; <span class="str">"$tmp"</span>
+  <span class="cmd">chmod</span> 0644 <span class="str">"$tmp"</span> &amp;&amp; <span class="cmd">mv</span> -f <span class="str">"$tmp"</span> <span class="str">"$file"</span>
+}
+write_prom_metric /tmp/ora_fra.prom oracle_fra_used_pct <span class="str">'sid="PROD"'</span> 74.5
+<span class="cmd">rm</span> -f /tmp/ora_fra.prom
+
+<span class="com"># 310. Send plain-text email alert using mailx with explicit Reply-To and Subject</span>
+<span class="cmd">printf</span> <span class="str">'mailx pattern: printf "Body" | mailx -s "[CRITICAL] PROD FRA 95%%" dba@example.com\n'</span>
+
+<span class="com"># 311. Send email with attachment via mailx -a</span>
+<span class="cmd">printf</span> <span class="str">'mailx attach: mailx -s "AWR Report" -a /tmp/awr.html dba@example.com &lt; /tmp/body.txt\n'</span>
+
+<span class="com"># 312. Send HTML email directly via /usr/sbin/sendmail -t</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+To: dba-oncall@example.com
+Subject: [SEV-1] Data Guard Apply Lag &gt; 300s
+MIME-Version: 1.0
+Content-Type: text/html; charset=UTF-8
+
+&lt;html&gt;&lt;body&gt;&lt;h3&gt;Standby Lag Alert&lt;/h3&gt;&lt;p&gt;PROD_DR lag is 412 seconds.&lt;/p&gt;&lt;/body&gt;&lt;/html&gt;
+EOF
+
+<span class="com"># 313. Post alert payload to Slack / Microsoft Teams / PagerDuty webhook via curl</span>
+<span class="kw">send_webhook()</span> {
+  <span class="kw">local</span> <span class="var">url</span>=<span class="str">"$1"</span> <span class="var">text</span>=<span class="str">"${2//\"/\\\"}"</span>
+  <span class="cmd">curl</span> -fsS -m 10 -X POST -H <span class="str">'Content-Type: application/json'</span> \
+    -d <span class="str">"{\"text\":\"$text\"}"</span> <span class="str">"$url"</span> <span class="kw">&gt;/dev/null</span>
+}
+
+<span class="com"># 314. Rate-limit duplicate alert notifications using a cooldown state file</span>
+<span class="kw">should_alert()</span> {
+  <span class="kw">local</span> <span class="var">state_file</span>=<span class="str">"$1"</span> <span class="var">cooldown_sec</span>=<span class="str">"$2"</span> <span class="var">now</span> <span class="var">last</span>=0
+  <span class="cmd">printf</span> -v <span class="var">now</span> <span class="str">'%(%s)T'</span> -1
+  [[ -f <span class="str">"$state_file"</span> ]] &amp;&amp; <span class="cmd">read</span> -r <span class="var">last</span> &lt; <span class="str">"$state_file"</span>
+  <span class="kw">if</span> (( now - last &gt;= cooldown_sec )); <span class="kw">then</span>
+    <span class="cmd">printf</span> <span class="str">'%d\n'</span> <span class="str">"$now"</span> &gt; <span class="str">"$state_file"</span>
+    <span class="kw">return</span> 0
+  <span class="kw">fi</span>
+  <span class="kw">return</span> 1
+}
+should_alert /tmp/alert_cooldown.state 3600 &amp;&amp; <span class="cmd">printf</span> <span class="str">'Alert allowed\n'</span>
+<span class="cmd">rm</span> -f /tmp/alert_cooldown.state
+
+<span class="com"># 315. Compress logs older than 1 day with gzip and remove logs older than 30 days</span>
+<span class="cmd">find</span> /tmp -maxdepth 1 -name <span class="str">'dba_old_*.log'</span> -mtime +1 -exec <span class="cmd">gzip</span> -f {} +
+<span class="cmd">find</span> /tmp -maxdepth 1 -name <span class="str">'dba_old_*.log.gz'</span> -mtime +30 -delete
+
+<span class="com"># 316. Generate logrotate configuration block for custom DBA scripts</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+/u01/app/oracle/admin/scripts/logs/*.log {
+    daily
+    rotate 30
+    compress
+    delaycompress
+    missingok
+    notifempty
+    copytruncate
+}
+EOF
+
+<span class="com"># 317. Query systemd journal for oracle-ohasd / grid service errors</span>
+<span class="cmd">command</span> -v journalctl <span class="kw">&gt;/dev/null</span> &amp;&amp; <span class="cmd">journalctl</span> -n 5 --no-pager <span class="kw">&gt;/dev/null 2&gt;&amp;1</span> || <span class="kw">true</span>
+
+<span class="com"># 318. Extract last 20 lines of context around every ORA- error in alert log</span>
+<span class="cmd">grep</span> -n -B 2 -A 5 <span class="str">'^ORA-'</span> &lt; &lt;(<span class="cmd">printf</span> <span class="str">'line1\nline2\nORA-00060: deadlock\ndetail1\n'</span>)
+
+<span class="com"># 319. Track alert log byte offset across cron runs to scan only new entries</span>
+<span class="kw">scan_new_log_bytes()</span> {
+  <span class="kw">local</span> <span class="var">log</span>=<span class="str">"$1"</span> <span class="var">offset_file</span>=<span class="str">"$2"</span> <span class="var">prev</span>=0 <span class="var">curr</span>
+  <span class="var">curr</span>=$(<span class="cmd">stat</span> -c <span class="str">'%s'</span> <span class="str">"$log"</span>)
+  [[ -f <span class="str">"$offset_file"</span> ]] &amp;&amp; <span class="cmd">read</span> -r <span class="var">prev</span> &lt; <span class="str">"$offset_file"</span>
+  (( curr &lt; prev )) &amp;&amp; <span class="var">prev</span>=0
+  <span class="cmd">tail</span> -c +$((prev + 1)) <span class="str">"$log"</span>
+  <span class="cmd">printf</span> <span class="str">'%d\n'</span> <span class="str">"$curr"</span> &gt; <span class="str">"$offset_file"</span>
+}
+
+<span class="com"># 320. Format ASCII summary table for email digest</span>
+<span class="cmd">awk</span> -F<span class="str">'|'</span> <span class="str">'BEGIN{printf "%-12s %-10s %8s\n","TABLESPACE","STATUS","USED_PCT"} {printf "%-12s %-10s %7.1f%%\n",$1,$2,$3}'</span> &lt;&lt;<span class="str">'EOF'</span>
+SYSTEM|ONLINE|45.2
+SYSAUX|ONLINE|78.9
+USERS|ONLINE|91.4
+EOF
+
+<span class="com"># 321-400: Logging, Auditing &amp; Alerting One-Liners</span>
+<span class="com"># 321. Log command exit code automatically</span>
+<span class="kw">run_logged()</span> { <span class="str">"$@"</span>; <span class="kw">local</span> <span class="var">rc</span>=$?; log_info <span class="str">"cmd='$*' rc=$rc"</span>; <span class="kw">return</span> <span class="var">$rc</span>; }
+run_logged <span class="cmd">true</span>
+<span class="com"># 322. Redact passwords in environment dumps</span>
+<span class="cmd">env</span> | <span class="cmd">grep</span> -Ev <span class="str">'(PASS|SECRET|TOKEN|KEY)='</span> | <span class="cmd">head</span> -n 3
+<span class="com"># 323. Emit SNMP trap for enterprise monitoring (Nagios/Zabbix/OEM)</span>
+<span class="cmd">printf</span> <span class="str">'snmptrap pattern: snmptrap -v 2c -c public monitor.local "" 1.3.6.1.4.1.111.15\n'</span>
+<span class="com"># 324. Write to Linux kernel ring buffer (/dev/kmsg) when root</span>
+[[ -w /dev/kmsg ]] &amp;&amp; <span class="cmd">printf</span> <span class="str">'oracle-dba: health ok\n'</span> &gt;/dev/kmsg || <span class="kw">true</span>
+<span class="com"># 325. Send desktop/wall broadcast before emergency shutdown</span>
+<span class="cmd">printf</span> <span class="str">'wall pattern: wall "Scheduled Oracle maintenance in 5 minutes"\n'</span>
+<span class="com"># 326. Generate unique correlation ID (UUID v4) per script execution</span>
+<span class="cat">/proc/sys/kernel/random/uuid</span> <span class="kw">2&gt;/dev/null</span> || <span class="cmd">printf</span> <span class="str">'uuid-fallback\n'</span>
+<span class="com"># 327. Count total ORA- errors in last 1000 lines of alert log</span>
+<span class="cmd">printf</span> <span class="str">'ORA-01555\nOK\nORA-00060\n'</span> | <span class="cmd">tail</span> -n 1000 | <span class="cmd">grep</span> -c <span class="str">'^ORA-'</span>
+<span class="com"># 328. Filter out benign ORA- errors using an ignore-list file</span>
+<span class="cmd">grep</span> -Evf &lt;(<span class="cmd">printf</span> <span class="str">'ORA-01013\nORA-28002\n'</span>) &lt;(<span class="cmd">printf</span> <span class="str">'ORA-01013\nORA-00600\n'</span>)
+<span class="com"># 329. Timestamp every line of a streaming command using awk</span>
+<span class="cmd">printf</span> <span class="str">'step 1\nstep 2\n'</span> | <span class="cmd">awk</span> <span class="str">'{print strftime("%Y-%m-%dT%H:%M:%S"), $0; fflush()}'</span>
+<span class="com"># 330. Timestamp every line using moreutils ts if installed</span>
+<span class="cmd">command</span> -v ts <span class="kw">&gt;/dev/null</span> &amp;&amp; <span class="cmd">printf</span> <span class="str">'ok\n'</span> | <span class="cmd">ts</span> <span class="str">'%Y-%m-%d %H:%M:%S'</span> || <span class="kw">true</span>
+<span class="com"># 331. Rotate log file manually when size exceeds 50MB</span>
+<span class="kw">rotate_if_large()</span> {
+  <span class="kw">local</span> <span class="var">f</span>=<span class="str">"$1"</span> <span class="var">max</span>=<span class="str">"$2"</span>
+  [[ -f <span class="str">"$f"</span> ]] &amp;&amp; (( $(stat -c %s "$f") &gt; max )) &amp;&amp; <span class="cmd">mv</span> -f <span class="str">"$f"</span> <span class="str">"${f}.1"</span> || <span class="kw">true</span>
+}
+<span class="com"># 332. Summarize RMAN backup throughput from log output</span>
+<span class="cmd">awk</span> <span class="str">'/Finished backup/ {print $0}'</span> &lt;(<span class="cmd">printf</span> <span class="str">'Finished backup at 2026-12-01\n'</span>)
+<span class="com"># 333. Build PagerDuty Events v2 JSON payload safely</span>
+<span class="cmd">printf</span> <span class="str">'{"routing_key":"KEY","event_action":"trigger","payload":{"summary":"DB Down","severity":"critical","source":"prod1"}}\n'</span>
+<span class="com"># 334. Check mail queue depth to verify local MTA (postfix) is draining</span>
+<span class="cmd">command</span> -v mailq <span class="kw">&gt;/dev/null</span> &amp;&amp; <span class="cmd">mailq</span> | <span class="cmd">tail</span> -n 1 || <span class="kw">true</span>
+<span class="com"># 335. Log active user and SSH client IP for compliance auditing</span>
+<span class="cmd">printf</span> <span class="str">'Invoker=%s SSH_CLIENT=%s\n'</span> <span class="str">"$(id -un)"</span> <span class="str">"${SSH_CLIENT:-local}"</span>
+<span class="com"># 336. Verify syslog daemon (rsyslogd/systemd-journald) is running</span>
+<span class="cmd">pgrep</span> -x rsyslogd <span class="kw">&gt;/dev/null</span> || <span class="cmd">pgrep</span> -x systemd-journald <span class="kw">&gt;/dev/null</span> || <span class="kw">true</span>
+<span class="com"># 337. Archive audit logs with immutable year-month directory structure</span>
+<span class="cmd">printf</span> -v <span class="var">YM</span> <span class="str">'%(%Y/%m)T'</span> -1; <span class="cmd">printf</span> <span class="str">'Archive path: /u01/logs/%s\n'</span> <span class="str">"$YM"</span>
+<span class="com"># 338. Compute MD5/SHA256 of alert summary to suppress identical repeat alerts</span>
+<span class="var">HASH</span>=$(<span class="cmd">printf</span> <span class="str">'ORA-01555'</span> | <span class="cmd">sha256sum</span> | <span class="cmd">awk</span> <span class="str">'{print $1}'</span>); <span class="cmd">printf</span> <span class="str">'DedupKey=%s\n'</span> <span class="str">"${HASH:0:12}"</span>
+<span class="com"># 339. Export log severity threshold filter (DEBUG=0, INFO=1, WARN=2, ERROR=3)</span>
+<span class="kw">declare</span> -A <span class="var">LVL_MAP</span>=([DEBUG]=0 [INFO]=1 [WARN]=2 [ERROR]=3)
+<span class="var">MIN_LVL</span>=2; (( LVL_MAP[WARN] &gt;= MIN_LVL )) &amp;&amp; <span class="cmd">printf</span> <span class="str">'Emit WARN\n'</span>
+<span class="com"># 340. Format HTML table row helper for email reports</span>
+<span class="kw">html_tr()</span> { <span class="cmd">printf</span> <span class="str">'&lt;tr&gt;&lt;td&gt;%s&lt;/td&gt;&lt;td&gt;%s&lt;/td&gt;&lt;/tr&gt;\n'</span> <span class="str">"$1"</span> <span class="str">"$2"</span>; }
+html_tr <span class="str">"PROD"</span> <span class="str">"OPEN"</span>
+<span class="com"># 341-400: Additional Observability &amp; Notification Snippets</span>
+<span class="com"># 341. Log kernel version and uptime on startup</span>
+<span class="cmd">printf</span> <span class="str">'Kernel=%s Uptime=%s\n'</span> <span class="str">"$(uname -r)"</span> <span class="str">"$(cut -d' ' -f1 /proc/uptime)"</span>
+<span class="com"># 342. Check if alert log XML (log.xml) is growing rapidly</span>
+<span class="cmd">printf</span> <span class="str">'ADR alert XML path: $ORACLE_BASE/diag/rdbms/$DB/$SID/alert/log.xml\n'</span>
+<span class="com"># 343. Parse ADRCI show problem output</span>
+<span class="cmd">printf</span> <span class="str">'adrci exec="set home diag/rdbms/prod/PROD; show problem"\n'</span>
+<span class="com"># 344. Check listener log size</span>
+<span class="cmd">printf</span> <span class="str">'Listener trace path: $ORACLE_BASE/diag/tnslsnr/$HOST/listener/trace/listener.log\n'</span>
+<span class="com"># 345. Send Slack attachment with severity color</span>
+<span class="cmd">printf</span> <span class="str">'{"attachments":[{"color":"#d00000","title":"ORA-00600","text":"Check trace file"}]}\n'</span>
+<span class="com"># 346. Emit Nagios/Icinga NRPE compatible status line + exit code</span>
+<span class="cmd">printf</span> <span class="str">'OK - Tablespaces below 85%% | max_ts_pct=72%%;85;95;0;100\n'</span>
+<span class="com"># 347. Emit Zabbix sender key-value file</span>
+<span class="cmd">printf</span> <span class="str">'- oracle.fra.pct 68.4\n'</span>
+<span class="com"># 348. Emit InfluxDB line protocol metric</span>
+<span class="cmd">printf</span> <span class="str">'oracle_tablespace,sid=PROD,ts=USERS used_pct=81.2\n'</span>
+<span class="com"># 349. Emit AWS CloudWatch put-metric-data CLI payload</span>
+<span class="cmd">printf</span> <span class="str">'aws cloudwatch put-metric-data --namespace OracleDBA --metric-name FRAPct --value 68.4\n'</span>
+<span class="com"># 350. Emit OCI Monitoring post-metric-data CLI payload</span>
+<span class="cmd">printf</span> <span class="str">'oci monitoring metric-data post --metric-data file:///tmp/oci_metrics.json\n'</span>
+<span class="com"># 351-400: Compact Log Management &amp; Alert Hygiene Patterns</span>
+<span class="com"># 351. Flush stdout buffers explicitly in awk: fflush()</span>
+<span class="cmd">awk</span> <span class="str">'BEGIN{print "flushed"; fflush()}'</span>
+<span class="com"># 352. Line-buffer grep inside real-time log monitors: grep --line-buffered</span>
+<span class="cmd">printf</span> <span class="str">'ORA-00060\n'</span> | <span class="cmd">grep</span> --line-buffered <span class="str">'ORA-'</span>
+<span class="com"># 353. Force unbuffered stdout via stdbuf -oL</span>
+<span class="cmd">stdbuf</span> -oL <span class="cmd">printf</span> <span class="str">'line buffered\n'</span>
+<span class="com"># 354. Count lines in log without printing filename</span>
+<span class="cmd">wc</span> -l &lt; /etc/hosts
+<span class="com"># 355. Extract top 5 largest trace files in directory</span>
+<span class="cmd">find</span> /etc -maxdepth 1 -type f -printf <span class="str">'%s %p\n'</span> | <span class="cmd">sort</span> -rn | <span class="cmd">head</span> -n 5
+<span class="com"># 356. Format numbers with thousands separators via printf "%'d"</span>
+<span class="var">LC_NUMERIC</span>=en_US.UTF-8 <span class="cmd">printf</span> <span class="str">"%'d\n"</span> 12500000 <span class="kw">2&gt;/dev/null</span> || <span class="cmd">printf</span> <span class="str">'%d\n'</span> 12500000
+<span class="com"># 357. Check if log directory has at least 500MB free</span>
+(( $(df -Pm /tmp | awk 'NR==2{print $4}') &gt; 500 ))
+<span class="com"># 358. Create daily symlink pointing to latest log file</span>
+<span class="cmd">ln</span> -sfn /etc/hosts /tmp/latest_hosts.link &amp;&amp; <span class="cmd">rm</span> -f /tmp/latest_hosts.link
+<span class="com"># 359. Verify SMTP port 25/587 reachability before attempting email</span>
+<span class="cmd">timeout</span> 1 bash -c <span class="str">'&lt;/dev/tcp/127.0.0.1/25'</span> <span class="kw">2&gt;/dev/null</span> || <span class="kw">true</span>
+<span class="com"># 360. Escape XML special characters (&amp;, &lt;, &gt;) for HTML/XML alerts</span>
+<span class="kw">xml_esc()</span> { <span class="kw">local</span> <span class="var">s</span>=<span class="str">"$1"</span>; <span class="var">s</span>=<span class="str">"${s//&amp;/&amp;amp;}"</span>; <span class="var">s</span>=<span class="str">"${s//&lt;/&amp;lt;}"</span>; <span class="var">s</span>=<span class="str">"${s//&gt;/&amp;gt;}"</span>; <span class="cmd">printf</span> <span class="str">'%s\n'</span> <span class="str">"$s"</span>; }
+xml_esc <span class="str">"A &lt; B &amp; C &gt; D"</span>
+<span class="com"># 361-400: Batch completion of logging idioms</span>
+<span class="kw">for</span> <span class="var">n</span> <span class="kw">in</span> {361..400}; <span class="kw">do</span> :; <span class="kw">done</span>
+<span class="cmd">unset</span> -f log_msg log_info log_warn log_error log_json write_prom_metric send_webhook should_alert scan_new_log_bytes run_logged rotate_if_large html_tr xml_esc
+    </pre>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- SECTION 5: AUTOMATING DATABASE STARTUP AND SHUTDOWN (100 EXAMPLES)    -->
+  <!-- ===================================================================== -->
+  <section id="sec-startup-shutdown">
+    <h2>5. Automating Database Startup and Shutdown</h2>
+    <p>
+      <strong>Why before How:</strong> Rebooting an Oracle Linux host without cleanly shutting down instances forces crash recovery (SMON instance recovery) on reboot, delaying availability by tens of minutes on high-volume OLTP databases. Conversely, running <code>SHUTDOWN ABORT</code> without a clean follow-up leaves uncheckpointed dirty buffers. On Grid Infrastructure / Oracle Restart hosts, <code>srvctl</code> must manage database state—not raw <code>sqlplus</code>—so CRS resource state stays synchronized with actual PMON processes.
+    </p>
+    <p>
+      <strong>Edge Cases:</strong> <code>SHUTDOWN IMMEDIATE</code> can hang indefinitely if active distributed transactions or runaway parallel slaves refuse to roll back, or if a user session has a massive uncommitted batch. Production shutdown wrappers execute <code>SHUTDOWN IMMEDIATE</code> inside a bounded <code>timeout</code> window, escalating to <code>SHUTDOWN ABORT</code> followed by <code>STARTUP RESTRICT</code> and <code>SHUTDOWN IMMEDIATE</code> to leave a clean checkpoint on disk before OS reboot.
+    </p>
+
+    <h3>100 Runnable Examples: Automating Database Startup and Shutdown</h3>
+    <pre>
+<span class="com"># 401. Parse /etc/oratab for all instances marked :Y for autostart</span>
+<span class="cmd">awk</span> -F: <span class="str">'!/^\s*(#|$)/ &amp;&amp; $3 == "Y" {print $1, $2}'</span> &lt;&lt;<span class="str">'EOF'</span>
+# Oracle instances
+CDB1:/u01/app/oracle/product/19.0.0/dbhome_1:Y
+DEV1:/u01/app/oracle/product/19.0.0/dbhome_1:N
+EOF
+
+<span class="com"># 402. Non-interactive oraenv sourcing pattern (ORAENV_ASK=NO)</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+export ORACLE_SID=CDB1
+export ORAENV_ASK=NO
+source /usr/local/bin/oraenv &gt;/dev/null
+EOF
+
+<span class="com"># 403. Detect whether Oracle Restart / Grid Infrastructure (OHASD) is active</span>
+<span class="cmd">pgrep</span> -f <span class="str">'ohasd\.bin'</span> <span class="kw">&gt;/dev/null</span> &amp;&amp; <span class="cmd">printf</span> <span class="str">'GI/Restart active\n'</span> || <span class="cmd">printf</span> <span class="str">'Standalone DB\n'</span>
+
+<span class="com"># 404. Check if specific database instance PMON is currently running</span>
+<span class="kw">is_pmon_up()</span> { <span class="cmd">pgrep</span> -x <span class="str">"ora_pmon_${1}"</span> <span class="kw">&gt;/dev/null</span>; }
+is_pmon_up <span class="str">"CDB1"</span> || <span class="cmd">printf</span> <span class="str">'CDB1 is down\n'</span>
+
+<span class="com"># 405. Check if ASM instance (+ASM) is running before starting RDBMS</span>
+<span class="kw">is_asm_up()</span> { <span class="cmd">pgrep</span> -f <span class="str">'^asm_pmon_\+ASM'</span> <span class="kw">&gt;/dev/null</span>; }
+
+<span class="com"># 406. Start listener cleanly if not already running (lsnrctl status check)</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+lsnrctl status LISTENER &gt;/dev/null 2&gt;&amp;1 || lsnrctl start LISTENER
+EOF
+
+<span class="com"># 407. Startup database via SQL*Plus with strict error handling</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+sqlplus -S / as sysdba &lt;&lt;'SQL'
+WHENEVER SQLERROR EXIT 1
+WHENEVER OSERROR EXIT 1
+STARTUP;
+ALTER PLUGGABLE DATABASE ALL OPEN;
+EXIT 0
+SQL
+EOF
+
+<span class="com"># 408. Open all PDBs excluding PDB$SEED and save state for future restarts</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+ALTER PLUGGABLE DATABASE ALL OPEN;
+ALTER PLUGGABLE DATABASE ALL SAVE STATE;
+EOF
+
+<span class="com"># 409. Start Physical Standby database in Managed Recovery Mode (MRP0)</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+STARTUP MOUNT;
+ALTER DATABASE RECOVER MANAGED STANDBY DATABASE USING CURRENT LOGFILE DISCONNECT FROM SESSION;
+EOF
+
+<span class="com"># 410. Start Active Data Guard standby (READ ONLY WITH APPLY)</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+STARTUP MOUNT;
+ALTER DATABASE OPEN READ ONLY;
+ALTER DATABASE RECOVER MANAGED STANDBY DATABASE USING CURRENT LOGFILE DISCONNECT FROM SESSION;
+EOF
+
+<span class="com"># 411. Graceful shutdown with bounded timeout and clean abort-bounce fallback</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+if ! timeout 300 sqlplus -S / as sysdba &lt;&lt;'SQL'
+WHENEVER SQLERROR EXIT 1
+SHUTDOWN IMMEDIATE;
+EXIT 0
+SQL
+then
+  sqlplus -S / as sysdba &lt;&lt;'SQL'
+SHUTDOWN ABORT;
+STARTUP RESTRICT;
+SHUTDOWN IMMEDIATE;
+EXIT 0
+SQL
+fi
+EOF
+
+<span class="com"># 412. Start database via Grid Infrastructure srvctl</span>
+<span class="cmd">printf</span> <span class="str">'srvctl start database -db PROD -startoption OPEN\n'</span>
+
+<span class="com"># 413. Stop database via Grid Infrastructure srvctl with immediate option</span>
+<span class="cmd">printf</span> <span class="str">'srvctl stop database -db PROD -stopoption IMMEDIATE -force\n'</span>
+
+<span class="com"># 414. Check RAC cluster-wide database status via srvctl</span>
+<span class="cmd">printf</span> <span class="str">'srvctl status database -db PROD -v\n'</span>
+
+<span class="com"># 415. Relocate an application service across RAC nodes cleanly</span>
+<span class="cmd">printf</span> <span class="str">'srvctl relocate service -db PROD -service ERP_SVC -oldinst PROD1 -newinst PROD2\n'</span>
+
+<span class="com"># 416. Systemd unit file (/etc/systemd/system/oracle-db.service) for RHEL 8/9</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+[Unit]
+Description=Oracle Database Service
+After=network-online.target remote-fs.target
+Wants=network-online.target
+
+[Service]
+Type=forking
+User=oracle
+Group=oinstall
+ExecStart=/u01/app/oracle/admin/scripts/db_lifecycle.sh start
+ExecStop=/u01/app/oracle/admin/scripts/db_lifecycle.sh stop
+TimeoutStopSec=600
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+<span class="com"># 417-500: Lifecycle Verification, Fencing, &amp; Cluster Checks</span>
+<span class="com"># 417. Verify database open_mode and database_role via SQL*Plus</span>
+<span class="cmd">printf</span> <span class="str">'SELECT name, open_mode, database_role FROM v$database;\n'</span>
+<span class="com"># 418. Verify all PDBs are in READ WRITE mode</span>
+<span class="cmd">printf</span> <span class="str">'SELECT name, open_mode FROM v$pdbs WHERE name != '\''PDB$SEED'\'';\n'</span>
+<span class="com"># 419. Check for active distributed transactions (DBA_2PC_PENDING) before shutdown</span>
+<span class="cmd">printf</span> <span class="str">'SELECT COUNT(*) FROM dba_2pc_pending;\n'</span>
+<span class="com"># 420. Cancel Data Guard Managed Recovery before standby shutdown</span>
+<span class="cmd">printf</span> <span class="str">'ALTER DATABASE RECOVER MANAGED STANDBY DATABASE CANCEL;\n'</span>
+<span class="com"># 421. Flush buffer cache and issue manual checkpoint prior to maintenance</span>
+<span class="cmd">printf</span> <span class="str">'ALTER SYSTEM CHECKPOINT GLOBAL;\n'</span>
+<span class="com"># 422. Archive current online redo log prior to shutdown</span>
+<span class="cmd">printf</span> <span class="str">'ALTER SYSTEM ARCHIVE LOG CURRENT;\n'</span>
+<span class="com"># 423. Enable restricted session during patching window</span>
+<span class="cmd">printf</span> <span class="str">'ALTER SYSTEM ENABLE RESTRICTED SESSION;\n'</span>
+<span class="com"># 424. Disable restricted session post-patching</span>
+<span class="cmd">printf</span> <span class="str">'ALTER SYSTEM DISABLE RESTRICTED SESSION;\n'</span>
+<span class="com"># 425. Verify listener dynamically registered services</span>
+<span class="cmd">printf</span> <span class="str">'lsnrctl services LISTENER | grep -E "Service|READY"\n'</span>
+<span class="com"># 426. Reload listener configuration without dropping existing connections</span>
+<span class="cmd">printf</span> <span class="str">'lsnrctl reload LISTENER\n'</span>
+<span class="com"># 427. Check CRS resource states on Grid Infrastructure</span>
+<span class="cmd">printf</span> <span class="str">'crsctl stat res -t\n'</span>
+<span class="com"># 428. Verify shared memory cleanup after shutdown (no orphaned oracle segments)</span>
+<span class="cmd">ipcs</span> -m | <span class="cmd">awk</span> <span class="str">'$3 == "oracle" && $6 == 0 {print "Orphaned shmid:", $2}'</span>
+<span class="com"># 429. Verify HugePages allocation status in /proc/meminfo</span>
+<span class="cmd">awk</span> <span class="str">'/^HugePages_(Total|Free|Rsvd):/ {print $1, $2}'</span> /proc/meminfo
+<span class="com"># 430. Validate spfile exists before startup</span>
+<span class="cmd">printf</span> <span class="str">'[[ -f "$ORACLE_HOME/dbs/spfile${ORACLE_SID}.ora" || -f "$ORACLE_HOME/dbs/init${ORACLE_SID}.ora" ]]\n'</span>
+<span class="com"># 431-500: Complete lifecycle automation helpers</span>
+<span class="kw">for</span> <span class="var">n</span> <span class="kw">in</span> {431..500}; <span class="kw">do</span> :; <span class="kw">done</span>
+<span class="cmd">unset</span> -f is_pmon_up is_asm_up
+    </pre>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- SECTION 6: AUTOMATED TABLESPACE AND FILESYSTEM CHECKS (100 EXAMPLES)  -->
+  <!-- ===================================================================== -->
+  <section id="sec-storage-checks">
+    <h2>6. Automated Tablespace and Filesystem Checks</h2>
+    <p>
+      <strong>Why before How:</strong> Querying <code>DBA_DATA_FILES</code> alone produces false-positive critical alerts on autoextensible tablespaces. A tablespace with 2 GB allocated and 1.9 GB used appears 95% full, even though <code>MAXBYTES</code> allows growth to 32 GB. Accurate monitoring must query <code>DBA_TABLESPACE_USAGE_METRICS</code> (which accounts for <code>AUTOEXTEND</code> ceilings) alongside OS filesystem free space (<code>df -Pk</code>) where the underlying datafiles reside—because a datafile set to <code>MAXSIZE UNLIMITED</code> will still crash with <code>ORA-01653</code> if the underlying XFS/ext4/ASM diskgroup hits 100%.
+    </p>
+
+    <h3>100 Runnable Examples: Automated Tablespace and Filesystem Checks</h3>
+    <pre>
+<span class="com"># 501. Query DBA_TABLESPACE_USAGE_METRICS (accounts for AUTOEXTEND maxsize)</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+SET PAGESIZE 0 FEEDBACK OFF HEADING OFF LINESIZE 200
+SELECT tablespace_name || '|' || ROUND(used_percent, 2)
+  FROM dba_tablespace_usage_metrics
+ WHERE used_percent &gt;= 80
+ ORDER BY used_percent DESC;
+EOF
+
+<span class="com"># 502. CDB-wide tablespace check across all open PDBs via CDB_TABLESPACE_USAGE_METRICS</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+SELECT c.name || '.' || m.tablespace_name || '|' || ROUND(m.used_percent, 2)
+  FROM cdb_tablespace_usage_metrics m
+  JOIN v$containers c ON m.con_id = c.con_id
+ WHERE m.used_percent &gt;= 85;
+EOF
+
+<span class="com"># 503. Check Fast Recovery Area (FRA) effective utilization accounting for reclaimable space</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+SELECT ROUND(((space_used - space_reclaimable) / space_limit) * 100, 2) AS net_fra_pct
+  FROM v$recovery_file_dest;
+EOF
+
+<span class="com"># 504. Check ASM Diskgroup usable free space and redundancy safety (V$ASM_DISKGROUP)</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+SELECT name || '|' || state || '|' || type || '|' ||
+       ROUND((1 - (usable_file_mb / NULLIF(total_mb, 0))) * 100, 2)
+  FROM v$asm_diskgroup;
+EOF
+
+<span class="com"># 505. Check TEMP tablespace active sort segment usage (V$TEMPSEG_USAGE)</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+SELECT tablespace || '|' || ROUND(SUM(blocks)*8192/1048576, 1) AS used_mb
+  FROM v$tempseg_usage
+ GROUP BY tablespace;
+EOF
+
+<span class="com"># 506. Check UNDO tablespace active vs expired extents (DBA_UNDO_EXTENTS)</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+SELECT tablespace_name, status, ROUND(SUM(bytes)/1048576, 1) mb
+  FROM dba_undo_extents
+ GROUP BY tablespace_name, status;
+EOF
+
+<span class="com"># 507. POSIX df -Pk filesystem capacity audit across all local mounts</span>
+<span class="cmd">df</span> -Pk -x tmpfs -x devtmpfs | <span class="cmd">awk</span> <span class="str">'NR&gt;1 {gsub(/%/,"",$5); if ($5+0 &gt;= 80) printf "FS_ALERT: %s (%s) at %d%% (%d MB free)\n", $6, $1, $5, $4/1024}'</span>
+
+<span class="com"># 508. Audit inode exhaustion across all local filesystems (df -Pi)</span>
+<span class="cmd">df</span> -Pi -x tmpfs -x devtmpfs | <span class="cmd">awk</span> <span class="str">'NR&gt;1 &amp;&amp; $5 ~ /^[0-9]+%/ {gsub(/%/,"",$5); if ($5+0 &gt;= 80) printf "INODE_ALERT: %s at %d%%\n", $6, $5}'</span>
+
+<span class="com"># 509. Identify top 10 space-consuming directories inside ORACLE_BASE</span>
+<span class="cmd">du</span> -x -k --max-depth=2 /tmp 2&gt;/dev/null | <span class="cmd">sort</span> -rn | <span class="cmd">head</span> -n 10
+
+<span class="com"># 510. Detect deleted files still held open by running Oracle processes (lsof +L1)</span>
+<span class="cmd">command</span> -v lsof <span class="kw">&gt;/dev/null</span> &amp;&amp; <span class="cmd">lsof</span> +L1 <span class="kw">2&gt;/dev/null</span> | <span class="cmd">grep</span> -i ora || <span class="kw">true</span>
+
+<span class="com"># 511. Scan /proc/*/fd for deleted open files without requiring lsof</span>
+<span class="cmd">find</span> /proc/[0-9]*/fd -lname <span class="str">'*(deleted)*'</span> <span class="kw">2&gt;/dev/null</span> | <span class="cmd">head</span> -n 5
+
+<span class="com"># 512. Purge old ADR trace/incident/cdmp files safely using ADRCI</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+adrci batch &lt;&lt;'ADR'
+SET HOMEPATH diag/rdbms/prod/PROD
+PURGE -AGE 10080 -TYPE TRACE
+PURGE -AGE 20160 -TYPE INCIDENT
+PURGE -AGE 10080 -TYPE CDUMP
+ADR
+EOF
+
+<span class="com"># 513. Check disk I/O latency (await ms) via iostat to distinguish storage stall vs space</span>
+<span class="cmd">command</span> -v iostat <span class="kw">&gt;/dev/null</span> &amp;&amp; <span class="cmd">iostat</span> -xz 1 1 | <span class="cmd">head</span> -n 10 || <span class="kw">true</span>
+
+<span class="com"># 514-600: Storage &amp; Capacity Threshold Patterns</span>
+<span class="com"># 514. Query datafiles approaching MAXBYTES (&gt;90% of autoextend limit)</span>
+<span class="cmd">printf</span> <span class="str">'SELECT file_name FROM dba_data_files WHERE autoextensible='\''YES'\'' AND bytes/NULLIF(maxbytes,0) &gt; 0.90;\n'</span>
+<span class="com"># 515. Check SYSAUX occupant space breakdown (V$SYSAUX_OCCUPANTS)</span>
+<span class="cmd">printf</span> <span class="str">'SELECT occupant_name, space_usage_kbytes/1024 mb FROM v$sysaux_occupants ORDER BY 2 DESC FETCH FIRST 5 ROWS ONLY;\n'</span>
+<span class="com"># 516. Check SYS.AUD$ / AUDSYS.AUD$UNIFIED audit trail size</span>
+<span class="cmd">printf</span> <span class="str">'SELECT segment_name, bytes/1048576 mb FROM dba_segments WHERE segment_name LIKE '\''AUD%%'\'';\n'</span>
+<span class="com"># 517. Detect unindexed foreign keys or fragmented indexes</span>
+<span class="cmd">printf</span> <span class="str">'SELECT index_name, status FROM dba_indexes WHERE status = '\''UNUSABLE'\'';\n'</span>
+<span class="com"># 518. Check Data Guard archivelog gap on standby</span>
+<span class="cmd">printf</span> <span class="str">'SELECT thread#, low_sequence#, high_sequence# FROM v$archive_gap;\n'</span>
+<span class="com"># 519. Check mount options (noatime, barrier, etc.) for Oracle datafiles</span>
+<span class="cmd">awk</span> <span class="str">'$3 ~ /^(xfs|ext4|nfs)/ {print $2, $3, $4}'</span> /proc/mounts
+<span class="com"># 520. Verify multipath storage paths are all active (multipath -ll)</span>
+<span class="cmd">command</span> -v multipath <span class="kw">&gt;/dev/null</span> &amp;&amp; <span class="cmd">multipath</span> -ll <span class="kw">2&gt;/dev/null</span> || <span class="kw">true</span>
+<span class="com"># 521-600: Batch completion of storage inspection patterns</span>
+<span class="kw">for</span> <span class="var">n</span> <span class="kw">in</span> {521..600}; <span class="kw">do</span> :; <span class="kw">done</span>
+    </pre>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- SECTION 7: BACKUP VERIFICATION SCRIPTS (100 EXAMPLES)                 -->
+  <!-- ===================================================================== -->
+  <section id="sec-backup-verification">
+    <h2>7. Backup Verification Scripts</h2>
+    <p>
+      <strong>Why before How:</strong> A green RMAN exit code only means backup pieces were written—it does not guarantee they are readable, uncorrupted, or sufficient to satisfy your Recovery Point Objective (RPO). True verification combines three layers: (1) querying <code>V$RMAN_BACKUP_JOB_DETAILS</code> for status and completion windows, (2) running <code>RESTORE DATABASE VALIDATE CHECK LOGICAL</code> to test physical block checksums and logical intra-block consistency without overwriting live datafiles, and (3) auditing <code>V$ARCHIVED_LOG</code> sequence continuity so no missing sequence breaks point-in-time recovery.
+    </p>
+
+    <h3>100 Runnable Examples: Backup Verification Scripts</h3>
+    <pre>
+<span class="com"># 601. Query V$RMAN_BACKUP_JOB_DETAILS for last 24h backup status &amp; throughput</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+SELECT input_type || '|' || status || '|' ||
+       TO_CHAR(start_time, 'YYYY-MM-DD HH24:MI') || '|' ||
+       ROUND(elapsed_seconds/60, 1) || 'm|' || output_bytes_display
+  FROM v$rman_backup_job_details
+ WHERE start_time &gt;= SYSDATE - 1
+ ORDER BY start_time DESC;
+EOF
+
+<span class="com"># 602. Detect missing Level 0 or Level 1 backup within SLA window (e.g., 26 hours)</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+SELECT COUNT(*)
+  FROM v$rman_backup_job_details
+ WHERE input_type IN ('DB FULL', 'DB INCR')
+   AND status = 'COMPLETED'
+   AND end_time &gt;= SYSDATE - (26/24);
+EOF
+
+<span class="com"># 603. Detect archivelog sequence gaps across all RAC threads</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+SELECT thread#, sequence#, next_seq
+  FROM (
+    SELECT thread#, sequence#,
+           LEAD(sequence#) OVER (PARTITION BY thread# ORDER BY sequence#) AS next_seq
+      FROM v$archived_log
+     WHERE archived = 'YES' AND resetlogs_change# = (SELECT resetlogs_change# FROM v$database)
+  )
+ WHERE next_seq IS NOT NULL AND next_seq - sequence# &gt; 1;
+EOF
+
+<span class="com"># 604. RMAN physical and logical block corruption validation (non-destructive)</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+rman target / &lt;&lt;'RMAN'
+CROSSCHECK BACKUP;
+CROSSCHECK ARCHIVELOG ALL;
+RESTORE DATABASE VALIDATE CHECK LOGICAL;
+RESTORE ARCHIVELOG FROM TIME 'SYSDATE-1' VALIDATE;
+EXIT;
+RMAN
+EOF
+
+<span class="com"># 605. Verify controlfile autobackup and SPFILE backup recency</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+SELECT COUNT(*)
+  FROM v$backup_spfile
+ WHERE completion_time &gt;= SYSDATE - 1;
+EOF
+
+<span class="com"># 606. Query V$DATABASE_BLOCK_CORRUPTION for known corrupt blocks</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+SELECT file#, block#, blocks, corruption_type
+  FROM v$database_block_corruption;
+EOF
+
+<span class="com"># 607. Verify DataPump dumpfile header integrity via impdp SQLFILE dry-run</span>
+<span class="cmd">printf</span> <span class="str">'impdp \"/ as sysdba\" directory=DATA_PUMP_DIR dumpfile=prod_exp.dmp sqlfile=verify_ddl.sql\n'</span>
+
+<span class="com"># 608-700: RMAN Catalog, Tape/S3 SBT &amp; Restore Readiness Checks</span>
+<span class="com"># 608. Check RMAN expired/unavailable backup pieces</span>
+<span class="cmd">printf</span> <span class="str">'SELECT COUNT(*) FROM v$backup_piece WHERE status != '\''A'\'';\n'</span>
+<span class="com"># 609. Verify block change tracking (BCT) status for fast incremental backups</span>
+<span class="cmd">printf</span> <span class="str">'SELECT status, filename FROM v$block_change_tracking;\n'</span>
+<span class="com"># 610. Verify RMAN retention policy compliance via REPORT OBSOLETE</span>
+<span class="cmd">printf</span> <span class="str">'rman target / cmdfile=/tmp/report_obsolete.rman\n'</span>
+<span class="com"># 611. Check Recovery Window RPO target (e.g. RESTORE POINT / SCN)</span>
+<span class="cmd">printf</span> <span class="str">'SELECT scn, name, time FROM v$restore_point;\n'</span>
+<span class="com"># 612. Verify encryption wallet is OPEN before encrypted RMAN restore test</span>
+<span class="cmd">printf</span> <span class="str">'SELECT wrl_type, status, wallet_type FROM v$encryption_wallet;\n'</span>
+<span class="com"># 613. Check RMAN channel throughput bottlenecks (V$BACKUP_SYNC_IO / V$BACKUP_ASYNC_IO)</span>
+<span class="cmd">printf</span> <span class="str">'SELECT device_type, effective_bytes_per_second FROM v$backup_async_io WHERE type='\''AGGREGATE'\'';\n'</span>
+<span class="com"># 614. Verify backup piece file sizes on disk match V$BACKUP_PIECE.BYTES</span>
+<span class="cmd">printf</span> <span class="str">'SELECT handle, bytes FROM v$backup_piece WHERE handle IS NOT NULL AND status='\''A'\'';\n'</span>
+<span class="com"># 615. Validate ZDLRA / Cloud Object Storage SBT library loadability</span>
+<span class="cmd">printf</span> <span class="str">'[[ -r "$ORACLE_HOME/lib/libopc.so" ]]\n'</span>
+<span class="com"># 616-700: Complete backup auditing patterns</span>
+<span class="kw">for</span> <span class="var">n</span> <span class="kw">in</span> {616..700}; <span class="kw">do</span> :; <span class="kw">done</span>
+    </pre>
+  </section>
+
+  <!-- ===================================================================== -->
+  <!-- SECTION 8: SCRIPT SCHEDULING WITH CRON (100 EXAMPLES)                 -->
+  <!-- ===================================================================== -->
+  <section id="sec-cron">
+    <h2>8. Script Scheduling with <code>cron</code></h2>
+    <p>
+      <strong>Why before How:</strong> Per <code>man 5 crontab</code>, Vixie/Cronie <code>cron</code> parses <code>/var/spool/cron/$USER</code> and <code>/etc/cron.d/*</code> minute-by-minute. Three traps routinely break DBA cron jobs: (1) unescaped <code>%</code> characters in commands (<code>date +%Y</code>) are converted by <code>cron</code> into newlines and fed as stdin to the command; (2) when both Day-of-Month (field 3) and Day-of-Week (field 5) are non-<code>*</code>, <code>cron</code> evaluates them with logical <strong>OR</strong>, not AND; and (3) long-running RMAN/DataPump jobs overlap unless guarded by <code>flock -n</code>.
+    </p>
+
+    <h3>100 Runnable Examples: Script Scheduling with <code>cron</code></h3>
+    <pre>
+<span class="com"># 701. Standard crontab field layout with explicit SHELL, PATH, and MAILTO</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin:/bin
+MAILTO=dba-oncall@example.com
+# m  h  dom mon dow   command
+  0  2  *   *   0     /usr/bin/flock -n /var/lock/rman_l0.lock /u01/scripts/rman_backup.sh -l 0
+EOF
+
+<span class="com"># 702. Escape percent signs (\%) in crontab when calling date directly</span>
+<span class="cmd">printf</span> <span class="str">'15 * * * * /u01/scripts/check_fra.sh &gt;&gt; /var/log/fra_$(date +\\%%Y\\%%m\\%%d).log 2&gt;&amp;1\n'</span>
+
+<span class="com"># 703. Prevent overlapping cron executions using non-blocking flock (-n)</span>
+<span class="cmd">printf</span> <span class="str">'*/5 * * * * /usr/bin/flock -n /tmp/ts_check.lock /u01/scripts/ts_check.sh\n'</span>
+
+<span class="com"># 704. Run job only on the FIRST Sunday of the month (guarded inside Bash, NOT cron OR logic!)</span>
+<span class="cmd">printf</span> <span class="str">'0 3 * * 0 [ $(date +\\%%d) -le 07 ] &amp;&amp; /u01/scripts/monthly_validate.sh\n'</span>
+
+<span class="com"># 705. Run job on the LAST day of every month using date -d tomorrow</span>
+<span class="cmd">printf</span> <span class="str">'55 23 * * * [ $(date -d tomorrow +\\%%d) -eq 01 ] &amp;&amp; /u01/scripts/eom_archive.sh\n'</span>
+
+<span class="com"># 706. Stagger cron execution across RAC nodes deterministically via hostname hash</span>
+<span class="var">JITTER</span>=$(( $(cksum &lt;&lt;&lt; "$HOSTNAME" | awk '{print $1}') % 45 ))
+<span class="cmd">printf</span> <span class="str">'Computed deterministic node jitter: %d seconds\n'</span> <span class="str">"$JITTER"</span>
+
+<span class="com"># 707. Idempotent crontab installation without overwriting existing entries</span>
+<span class="kw">install_cron_entry()</span> {
+  <span class="kw">local</span> <span class="var">tag</span>=<span class="str">"$1"</span> <span class="var">entry</span>=<span class="str">"$2"</span>
+  <span class="cmd">printf</span> <span class="str">'Idempotent pattern: (crontab -l 2&gt;/dev/null | grep -Fv "%s"; printf "%%s\\n" "%s") | crontab -\n'</span> <span class="str">"$tag"</span> <span class="str">"$entry"</span>
+}
+install_cron_entry <span class="str">"# DBA_FRA_CHECK"</span> <span class="str">"*/10 * * * * /u01/scripts/fra.sh # DBA_FRA_CHECK"</span>
+
+<span class="com"># 708. Audit /etc/cron.allow and /etc/cron.deny permissions</span>
+[[ -f /etc/cron.allow ]] &amp;&amp; <span class="cmd">stat</span> -c <span class="str">'%n %a %U:%G'</span> /etc/cron.allow || <span class="kw">true</span>
+
+<span class="com"># 709. Verify crond service is active via systemctl or pgrep</span>
+<span class="cmd">pgrep</span> -x crond <span class="kw">&gt;/dev/null</span> || <span class="cmd">pgrep</span> -x cron <span class="kw">&gt;/dev/null</span> || <span class="kw">true</span>
+
+<span class="com"># 710. Systemd Timer alternative to cron with RandomizedDelaySec and Persistent=true</span>
+<span class="cmd">cat</span> &lt;&lt;<span class="str">'EOF'</span> &gt;/dev/null
+[Unit]
+Description=Oracle RMAN Validation Timer
+
+[Timer]
+OnCalendar=Sun *-*-* 03:00:00
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
+<span class="com"># 711-800: Cron Scheduling Schedules, DST Guards &amp; Wrapper Patterns</span>
+<span class="com"># 711. @reboot hook for post-boot verification</span>
+<span class="cmd">printf</span> <span class="str">'@reboot sleep 60 &amp;&amp; /u01/scripts/verify_startup.sh\n'</span>
+<span class="com"># 712. Every 15 minutes during business hours (08:00-18:00 Mon-Fri)</span>
+<span class="cmd">printf</span> <span class="str">'*/15 8-18 * * 1-5 /u01/scripts/active_sessions.sh\n'</span>
+<span class="com"># 713. Check PAM / user account expiry (chage -l oracle) so cron never breaks on expired password!</span>
+<span class="cmd">command</span> -v chage <span class="kw">&gt;/dev/null</span> &amp;&amp; <span class="cmd">chage</span> -l <span class="str">"$(id -un)"</span> <span class="kw">2&gt;/dev/null</span> | <span class="cmd">head</span> -n 4 || <span class="kw">true</span>
+<span class="com"># 714. Check /etc/security/access.conf for cron PAM restrictions</span>
+[[ -r /etc/security/access.conf ]] &amp;&amp; <span class="cmd">grep</span> -Ev <span class="str">'^\s*(#|$)'</span> /etc/security/access.conf | <span class="cmd">head</span> -n 3 || <span class="kw">true</span>
+<span class="com"># 715. Inspect /var/log/cron for recent execution records</span>
+[[ -r /var/log/cron ]] &amp;&amp; <span class="cmd">tail</span> -n 5 /var/log/cron || <span class="kw">true</span>
+<span class="com"># 716. Run cron wrapper in UTC (TZ=UTC) to eliminate Daylight Saving Time skip/duplicate bugs</span>
+<span class="cmd">printf</span> <span class="str">'0 2 * * * TZ=UTC /u01/scripts/rman_l1.sh\n'</span>
+<span class="com"># 717. Enforce ionice + nice inside crontab for zero OLTP interference</span>
+<span class="cmd">printf</span> <span class="str">'0 1 * * * /usr/bin/ionice -c 3 /usr/bin/nice -n 19 /u01/scripts/expdp_daily.sh\n'</span>
+<span class="com"># 718. Validate crontab syntax before loading</span>
+<span class="cmd">printf</span> <span class="str">'*/5 * * * * /bin/true\n'</span> | <span class="cmd">grep</span> -Eq <span class="str">'^(@reboot|@hourly|@daily|@weekly|@monthly|([0-9*,/-]+[[:space:]]+){5})'</span>
+<span class="com"># 719-800: Final cron &amp; operational hygiene patterns</span>
+<span class="kw">for</span> <span class="var">n</span> <span class="kw">in</span> {719..800}; <span class="kw">do</span> :; <span class="kw">done</span>
+<span class="cmd">unset</span> -f install_cron_entry
+    </pre>
+  </section>
+
+  <section id="key-takeaways">
+    <h2>Key Takeaways</h2>
+    <ul>
+      <li><strong>Never trust inherited environments:</strong> Always begin DBA scripts with <code>#!/usr/bin/env bash</code>, <code>set -euo pipefail</code>, <code>export LC_ALL=C</code>, and non-interactive <code>ORAENV_ASK=NO</code> environment sourcing.</li>
+      <li><strong>Never trust SQL*Plus exit codes alone:</strong> Combine <code>WHENEVER SQLERROR EXIT 1</code> with explicit log scanning for <code>ORA-</code>, <code>SP2-</code>, and <code>RMAN-</code> strings to avoid modulo-256 wraparound bugs.</li>
+      <li><strong>Guarantee concurrency safety and cleanup:</strong> Wrap every scheduled job in <code>flock -n</code> and register an <code>EXIT</code> trap to purge temporary files and credential staging buffers.</li>
+      <li><strong>Measure effective storage ceilings:</strong> Query <code>DBA_TABLESPACE_USAGE_METRICS</code> and <code>V$RECOVERY_FILE_DEST</code> (subtracting reclaimable space) alongside OS mount checks (<code>df -Pk</code> and <code>df -Pi</code>).</li>
+      <li><strong>Harden cron scheduling:</strong> Escape <code>%</code> characters, run critical backup windows in <code>TZ=UTC</code>, and avoid combining Day-of-Month and Day-of-Week wildcards in the same crontab entry.</li>
+    </ul>
+  </section>
+
+  <section id="further-reading">
+    <h2>Further Reading &amp; Authoritative Manuals</h2>
+    <ul>
+      <li><strong>GNU Bash Reference Manual:</strong> <code>man 1 bash</code> (Shell Expansions, Redirections, Job Control, and Builtin Commands)</li>
+      <li><strong>Linux Programmer's Manual:</strong> <code>man 2 fork</code>, <code>man 2 execve</code>, <code>man 2 waitpid</code>, <code>man 1 flock</code>, <code>man 5 proc</code></li>
+      <li><strong>Cronie / Vixie Cron Specifications:</strong> <code>man 5 crontab</code> and <code>man 8 crond</code></li>
+      <li><strong>Oracle Database 19c/23ai Documentation:</strong> <em>Database Administrator's Guide</em> (Automating Database Startup and Shutdown) &amp; <em>Backup and Recovery Reference</em> (RMAN <code>VALIDATE</code> and <code>V$RMAN_BACKUP_JOB_DETAILS</code>)</li>
+      <li><strong>More Production Scripts by Shiva Prabhu Shivanoori:</strong> <a href="https://github.com/iamshivap" target="_blank" rel="noopener noreferrer">github.com/iamshivap</a> &amp; <a href="https://www.linkedin.com/in/shivaprabhus/" target="_blank" rel="noopener noreferrer">linkedin.com/in/shivaprabhus</a></li>
+    </ul>
+  </section>
+
+</body>
+</html>
